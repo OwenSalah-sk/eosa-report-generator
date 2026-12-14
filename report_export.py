@@ -16,6 +16,8 @@ import sys
 from datetime import datetime
 from xml.sax.saxutils import escape
 
+from institution import DEFAULT, DEPARTMENT_PAIRS
+
 # ---------------------------------------------------------------- 法条库
 
 def _app_dir() -> str:
@@ -35,14 +37,14 @@ def resource_path(relative: str) -> str:
 _PENAL_CACHE = None
 
 
-def load_penal_code() -> list:
+def load_penal_code(custom_path=None) -> list:
     """优先读取自备法条库，无可用条目时使用内置角色扮演法条库。"""
     global _PENAL_CACHE
-    if _PENAL_CACHE is not None:
+    if custom_path is None and _PENAL_CACHE is not None:
         return _PENAL_CACHE
     app_dir = _app_dir()
     bundled = getattr(sys, "_MEIPASS", app_dir)
-    paths = (
+    paths = (custom_path,) if custom_path is not None else (
         os.path.join(app_dir, "penal_code.json"),
         os.path.join(app_dir, "assets", "penal_code.json"),
         os.path.join(bundled, "assets", "penal_code.json"),
@@ -70,10 +72,10 @@ def load_penal_code() -> list:
                     item["volume"] = str(entry["volume"]).strip()
                 items.append(item)
         if items:
-            _PENAL_CACHE = items
+            if custom_path is None:
+                _PENAL_CACHE = items
             return items
-    _PENAL_CACHE = []
-    return _PENAL_CACHE
+    return []
 
 
 def charge_citation(entry: dict) -> str:
@@ -91,22 +93,10 @@ def charge_label(entry: dict) -> str:
 
 # ---------------------------------------------------------------- 常量与字段
 
-DEPARTMENT_PAIRS = [
-    ("中央行动局", "Central Bureau"),
-    ("西部行动局", "West Bureau"),
-    ("侦探局", "Detective Bureau"),
-    ("反恐与特别行动局", "Counter-Terrorism and Special Operations Bureau"),
-    ("帮派与毒品司", "Gang and Narcotics Division"),
-    ("空中支援司", "Air Support Division"),
-    ("武力使用调查司", "Force Investigation Division"),
-    ("内务调查处", "Internal Affairs Division"),
-]
-
-# 下拉与文档统一使用「中文 English」
-DEPARTMENTS = [f"{zh} {en}" for zh, en in DEPARTMENT_PAIRS]
+DEPARTMENTS = list(DEFAULT.departments)
 _DEPT_BY_EN = {en: f"{zh} {en}" for zh, en in DEPARTMENT_PAIRS}
 
-TITLE = "LOS SANTOS POLICE DEPARTMENT"
+TITLE = DEFAULT.name_en.upper()
 SUBTITLE = "CRIME / INCIDENT REPORT"
 KICKER = "REPORT GENERATOR"
 EMPTY = "—"
@@ -154,6 +144,8 @@ ZH_LABELS = {
 
 
 def zh_of(label: str) -> str:
+    if label.endswith(" NUMBER") and label not in ZH_LABELS:
+        return "案件编号"
     return ZH_LABELS.get(label, "")
 
 
@@ -265,11 +257,16 @@ def _first_officer(data: dict) -> str:
     return raw.strip() or EMPTY
 
 
+def _pair_rows(profile):
+    return [(profile.case_label, *PAIR_ROWS[0][1:]), *PAIR_ROWS[1:]]
+
+
 def _department(data: dict) -> str:
+    profile = data.get("institution", DEFAULT)
     dept = str(data.get("department", "") or "").strip()
     if not dept:
-        return DEPARTMENTS[0]
-    if dept in DEPARTMENTS:
+        return profile.departments[0]
+    if profile != DEFAULT or dept in DEPARTMENTS:
         return dept
     return _DEPT_BY_EN.get(dept, dept)
 
@@ -314,7 +311,9 @@ def _pick_logo(logo_path: str, size: int) -> str:
     """优先使用同目录下按尺寸预处理过的徽章，控制导出文件体积。"""
     if not logo_path or not os.path.exists(logo_path):
         return logo_path
-    folder, _ = os.path.split(logo_path)
+    folder, filename = os.path.split(logo_path)
+    if filename not in ("seal.png", "lspd-brand.png"):
+        return logo_path
     candidate = os.path.join(folder, f"seal_{size}.png")
     return candidate if os.path.exists(candidate) else logo_path
 
@@ -358,11 +357,12 @@ def _wrap_width(text: str, width: int) -> list:
 
 
 def build_text(data: dict) -> str:
+    profile = data.get("institution", DEFAULT)
     width = 74
     line = "=" * width
     dash = "-" * width
     rows = [
-        ("DR NUMBER", _value(data, "case_no")),
+        (profile.case_label, _value(data, "case_no")),
         ("CRIME / INCIDENT TYPE", _value(data, "crime_type")),
         ("DATE / TIME OF OCCURRENCE", _value(data, "incident_dt")),
         ("DATE / TIME OF REPORT", _value(data, "report_dt")),
@@ -375,7 +375,7 @@ def build_text(data: dict) -> str:
     ]
 
     out = [
-        "洛圣都警察局 / LOS SANTOS POLICE DEPARTMENT",
+        f"{profile.name_cn} / {profile.name_en.upper()}",
         "刑事案件 / 事件报告 · CRIME / INCIDENT REPORT",
         line,
         bi_plain("DEPARTMENT / COMMAND"),
@@ -421,7 +421,7 @@ def build_text(data: dict) -> str:
         "涉案警员签字 - REPORTING OFFICER SIGNATURE: "
         f"{_first_officer(data)} ______________________"
     )
-    out.append(f"Generated: {_stamp(data)}  |  Los Santos Police Department · Report Generator")
+    out.append(f"Generated: {_stamp(data)}  |  {profile.footer}")
     return "\n".join(out) + "\n"
 
 
@@ -478,6 +478,7 @@ def export_pdf(path: str, data: dict, logo_path: str = None) -> str:
     )
 
     fonts = _pdf_fonts()
+    profile = data.get("institution", DEFAULT)
     logo_path = _pick_logo(logo_path, 400)
     navy = colors.HexColor(NAVY)
     gold = colors.HexColor(GOLD)
@@ -526,7 +527,7 @@ def export_pdf(path: str, data: dict, logo_path: str = None) -> str:
     # 抬头：徽章 + 局名 + DR 号
     dr_cell = Table(
         [
-            [bi_para("DR NUMBER", st_dr_label, 5.4)],
+            [bi_para(profile.case_label, st_dr_label, 5.4)],
             [Paragraph(esc(_value(data, "case_no")), st_dr_value)],
         ],
         colWidths=[34 * mm],
@@ -546,7 +547,7 @@ def export_pdf(path: str, data: dict, logo_path: str = None) -> str:
     )
 
     head_cells = [
-        [Paragraph(esc(TITLE), st_title)],
+        [Paragraph(esc(profile.name_en.upper()), st_title)],
         [Paragraph(esc(SUBTITLE), st_sub)],
         [Paragraph(esc(KICKER), st_kicker)],
     ]
@@ -603,7 +604,7 @@ def export_pdf(path: str, data: dict, logo_path: str = None) -> str:
 
     # 字段表
     rows = []
-    for left_label, left_key, right_label, right_key in PAIR_ROWS:
+    for left_label, left_key, right_label, right_key in _pair_rows(profile):
         rows.append(
             [
                 bi_para(left_label, st_label, 5.2),
@@ -752,8 +753,8 @@ def export_pdf(path: str, data: dict, logo_path: str = None) -> str:
         rightMargin=margin_x,
         topMargin=margin_y,
         bottomMargin=margin_y,
-        title=f"LSPD Report {_value(data, 'case_no')}",
-        author="Los Santos Police Department",
+        title=f"{profile.short} Report {_value(data, 'case_no')}",
+        author=profile.name_en,
         subject=SUBTITLE,
     )
     frame = Frame(doc.leftMargin, doc.bottomMargin, doc.width, doc.height, id="main",
@@ -804,7 +805,7 @@ def export_pdf(path: str, data: dict, logo_path: str = None) -> str:
         canvas.setFont(fonts["regular"], 7)
         canvas.setFillColor(muted)
         canvas.drawString(doc_obj.leftMargin, y - 4 * mm,
-                          "Los Santos Police Department · Report Generator")
+                          profile.footer)
         canvas.drawCentredString(page_w / 2, y - 4 * mm, footer_text)
         canvas.drawRightString(page_w - doc_obj.rightMargin, y - 4 * mm,
                                f"Page {canvas.getPageNumber()}")
@@ -969,6 +970,7 @@ def _build_page_image(data: dict, logo_path: str = None):
     """渲染整页报告为 PIL 图像（200dpi，宽 1654），预览与 PNG 导出共用。"""
     from PIL import Image, ImageDraw
 
+    profile = data.get("institution", DEFAULT)
     logo_path = _pick_logo(logo_path, 400)
     W = 1654
     H_MIN = 1240
@@ -1022,7 +1024,7 @@ def _build_page_image(data: dict, logo_path: str = None):
                 holder["img"].paste(seal, (M, y + 4), seal)
         center_x = M + seal_size + 42
         center_w = W - M - 330 - center_x
-        lines = _wrap_px(TITLE, f_title, center_w)
+        lines = _wrap_px(profile.name_en.upper(), f_title, center_w)
         ty = y + 12
         for ln in lines:
             if draw is not None:
@@ -1040,8 +1042,8 @@ def _build_page_image(data: dict, logo_path: str = None):
         if draw is not None:
             label_fill((dr_x, y + 6, dr_x + 320, y + 6 + dr_h))
             draw.rectangle([dr_x, y + 6, dr_x + 320, y + 6 + dr_h], fill=None, outline=border, width=2)
-            draw.text((dr_x + 18, y + 18), zh_of("DR NUMBER"), font=f_label, fill=muted)
-            draw.text((dr_x + 18, y + 38), "DR NUMBER", font=f_label_en, fill=muted)
+            draw.text((dr_x + 18, y + 18), zh_of(profile.case_label), font=f_label, fill=muted)
+            draw.text((dr_x + 18, y + 38), profile.case_label, font=f_label_en, fill=muted)
             for i, ln in enumerate(dr_lines):
                 draw.text((dr_x + 18, y + 62 + i * 30), ln, font=f_value, fill=navy)
 
@@ -1067,7 +1069,7 @@ def _build_page_image(data: dict, logo_path: str = None):
         # 字段表
         col_label, col_value = 250, (CW - 500) // 2
         x0 = M
-        for left_label, left_key, right_label, right_key in PAIR_ROWS:
+        for left_label, left_key, right_label, right_key in _pair_rows(profile):
             l_lines = _wrap_px(_value(data, left_key), f_value, col_value - 26)
             r_lines = _wrap_px(_value(data, right_key), f_value, col_value - 26)
             body_lines = max(len(l_lines), len(r_lines))
@@ -1199,7 +1201,7 @@ def _build_page_image(data: dict, logo_path: str = None):
         footer_y = max(y, H_MIN - M - 40)
         if draw is not None:
             draw.line([M, footer_y, W - M, footer_y], fill=border, width=2)
-            draw.text((M, footer_y + 14), "Los Santos Police Department · Report Generator",
+            draw.text((M, footer_y + 14), profile.footer,
                       font=f_small, fill=muted)
             txt = f"Generated {_stamp(data)}"
             draw.text((W - M - f_small.getlength(txt), footer_y + 14), txt, font=f_small, fill=muted)
@@ -1334,6 +1336,7 @@ def export_docx(path: str, data: dict, logo_path: str = None) -> str:
                 cell.width = Cm(widths_cm[idx])
 
     doc = Document()
+    profile = data.get("institution", DEFAULT)
     logo_path = _pick_logo(logo_path, 400)
     section = doc.sections[0]
     section.page_width = Cm(21)
@@ -1493,7 +1496,7 @@ def export_docx(path: str, data: dict, logo_path: str = None) -> str:
     title_cell.text = ""
     p = title_cell.paragraphs[0]
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    style_run(p.add_run(TITLE), 14, True, NAVY, "Arial")
+    style_run(p.add_run(profile.name_en.upper()), 14, True, NAVY, "Arial")
     p = title_cell.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     p.paragraph_format.space_before = Pt(3)
@@ -1521,12 +1524,12 @@ def export_docx(path: str, data: dict, logo_path: str = None) -> str:
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     p.paragraph_format.space_before = Pt(0)
     p.paragraph_format.space_after = Pt(0)
-    style_run(p.add_run(zh_of("DR NUMBER")), 8, True, MUTED, "Arial")
+    style_run(p.add_run(zh_of(profile.case_label)), 8, True, MUTED, "Arial")
     p = box_cell.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     p.paragraph_format.space_before = Pt(0)
     p.paragraph_format.space_after = Pt(0)
-    style_run(p.add_run("DR NUMBER"), 6.5, True, MUTED, "Arial")
+    style_run(p.add_run(profile.case_label), 6.5, True, MUTED, "Arial")
     p = box_cell.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     style_run(p.add_run(_value(data, "case_no")), 10, True, NAVY, "Arial")
@@ -1565,7 +1568,7 @@ def export_docx(path: str, data: dict, logo_path: str = None) -> str:
     field_table = doc.add_table(rows=len(PAIR_ROWS), cols=4)
     label_w, value_w = 2.7, (content_w - 5.4) / 2
     fix_layout(field_table, (label_w, value_w, label_w, value_w))
-    for row, (left_label, left_key, right_label, right_key) in enumerate(PAIR_ROWS):
+    for row, (left_label, left_key, right_label, right_key) in enumerate(_pair_rows(profile)):
         cells = field_table.rows[row].cells
         for cell in cells:
             cell_borders(cell)
@@ -1660,7 +1663,7 @@ def export_docx(path: str, data: dict, logo_path: str = None) -> str:
     footer_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     style_run(
         footer_p.add_run(
-            "Los Santos Police Department · Report Generator    |    "
+            f"{profile.footer}    |    "
             f"Generated {_stamp(data)}"
         ),
         7.5,
@@ -1675,8 +1678,8 @@ def export_docx(path: str, data: dict, logo_path: str = None) -> str:
     tail.paragraph_format.line_spacing = Pt(1)
     tail.add_run().font.size = Pt(1)
 
-    doc.core_properties.title = f"LSPD Report {_value(data, 'case_no')}"
-    doc.core_properties.author = "Los Santos Police Department"
+    doc.core_properties.title = f"{profile.short} Report {_value(data, 'case_no')}"
+    doc.core_properties.author = profile.name_en
     doc.core_properties.subject = SUBTITLE
     doc.save(path)
     return path
@@ -1705,7 +1708,11 @@ def export_report(fmt: str, path: str, data: dict, logo_path: str = None) -> str
 def default_filename(data: dict, fmt: str) -> str:
     fmt = str(fmt).upper()
     ext = EXPORTERS.get(fmt, EXPORTERS["PDF"])[0]
-    return f"{_safe_name(_value(data, 'case_no'), 'LSPD Report')}{ext}"
+    profile = data.get("institution", DEFAULT)
+    name = _value(data, "case_no")
+    if profile != DEFAULT:
+        name = f"{profile.short} {name if name != EMPTY else 'Report'}"
+    return f"{_safe_name(name)}{ext}"
 
 
 

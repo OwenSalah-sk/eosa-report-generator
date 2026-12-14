@@ -6,12 +6,18 @@ import sys
 import tempfile
 import tkinter as tk
 from datetime import date
+from pathlib import Path
+from unittest.mock import patch
+
+from docx import Document
+from PIL import Image
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import lapd_report_app as app  # noqa: E402
 import report_export as rx  # noqa: E402
+import institution as profiles
 
 ok = []
 bad = []
@@ -243,6 +249,54 @@ for fmt, (ext, _func) in rx.EXPORTERS.items():
     except Exception as exc:  # noqa: BLE001
         check(f"export {fmt}", False, repr(exc))
     print("   ", path)
+
+with tempfile.TemporaryDirectory() as folder, patch.object(profiles, "PROFILE_DIR", Path(folder)):
+    source = Path(folder) / "badge.jpg"
+    Image.new("RGB", (120, 60), "red").save(source)
+    logo = profiles.import_logo(source)
+    source.unlink()
+    library = profiles.import_library([{"zh": "测试条款", "code": "T01"}])
+    custom = profiles.Institution("TEST", "测试局", "Test Bureau", "CAD",
+                                  ("第一处", "第二处"), logo, library)
+    profiles.save_profile(custom)
+    check("profile survives reload", profiles.load_profiles()[custom.short] == custom)
+    ui._show_entry()
+    root.update()
+    entry = next(widget for widget in walk(root) if isinstance(widget, app.InstitutionEntry))
+    entry.agency.current(list(entry.profiles).index(custom.short))
+    entry.refresh()
+    entry.department.current(1)
+    with patch.object(app.messagebox, "askyesno", return_value=True):
+        entry.submit()
+    root.update()
+    switched = ui.collect()
+    check("switch preserves draft", all(switched[key] == data[key] for key in
+                                       ("narrative", "officers", "suspects", "incident_dt")))
+    check("switch updates department and prefix", switched["department"] == "第二处" and
+          switched["case_no"] == "CAD-2026-0001" and ui.dept_combo.values == list(custom.departments))
+    check("custom logo in preview", ui.preview.logo_path == str(Path(folder) / logo))
+    ui.suspects.add_row(focus=False)
+    check("isolated library for existing and new rows", all(row.charges.library[0]["code"] == "T01"
+                                                           for row in ui.suspects.rows))
+    check("custom filename", rx.default_filename(switched, "PDF") == "TEST CAD-2026-0001.pdf")
+    for profile in (custom, profiles.SHERIFF):
+        if profile != custom:
+            with patch.object(app.messagebox, "askyesno", return_value=False):
+                ui._apply_profile(profile, profile.departments[0])
+            check("decline prefix change", ui.collect()["case_no"] == switched["case_no"])
+            check("text-only header and shared library", not ui.logo_image and not ui.preview.logo_path
+                  and ui.suspects.rows[0].charges.library == rx.load_penal_code())
+        current = ui.collect()
+        for fmt, (ext, _func) in rx.EXPORTERS.items():
+            output = Path(folder) / (profile.short + ext)
+            rx.export_report(fmt, str(output), current, ui.logo_path)
+            check(f"{profile.short} export {fmt}", output.stat().st_size > 0)
+        text = rx.build_text(current)
+        check("institution text and labels", profile.footer in text and profile.case_label in text
+              and profiles.DEFAULT.name_en.upper() not in text.upper())
+        doc = Document(Path(folder) / (profile.short + ".docx"))
+        check("institution DOCX metadata and badge", doc.core_properties.author == profile.name_en
+              and bool(doc.inline_shapes) == bool(profile.logo))
 
 print("\nOK", len(ok), "FAIL", len(bad))
 root.destroy()
