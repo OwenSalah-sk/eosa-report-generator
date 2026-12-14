@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from dataclasses import replace
@@ -48,6 +49,55 @@ class InstitutionTests(unittest.TestCase):
             self.assertEqual(logo_path(custom, interface=True), str(self.folder / custom.logo))
             badge.write_bytes(b"invalid")
             self.assertEqual(logo_path(profiles.DEFAULT, interface=True), str(report))
+
+    def test_rebuild_requires_confirmation_and_preserves_original(self):
+        custom = replace(profiles.SHERIFF, short="TEST")
+        for profile, content in ((custom, b""), (profiles.DEFAULT, b"\xffbroken")):
+            path = self.folder / f"profile-{profile.short}.json"
+            path.write_bytes(content)
+            damaged = {}
+            original = profiles.load_profiles(damaged=damaged).get(profile.short)
+            with self.assertRaises(profiles.ProfileConflict):
+                profiles.save_profile(profile, original)
+            self.assertEqual(path.read_bytes(), content)
+            profiles.save_profile(profile, original, recover=damaged[profile.short])
+            backup, = self.folder.glob(path.name + ".*.bak")
+            self.assertEqual(backup.read_bytes(), content)
+            self.assertEqual(profiles.load_profiles()[profile.short], profile)
+
+    def test_recovery_cannot_overwrite_a_concurrent_repair(self):
+        profile = replace(profiles.SHERIFF, short="TEST")
+        path = self.folder / "profile-TEST.json"
+        path.write_bytes(b"{broken")
+        snapshot = path.read_bytes()
+        path.write_bytes(b"{changed")
+        with self.assertRaises(profiles.ProfileConflict):
+            profiles.save_profile(profile, recover=snapshot)
+        profiles.save_profile(profile, recover=path.read_bytes())
+        with self.assertRaises(profiles.ProfileConflict):
+            profiles.save_profile(replace(profile, prefix="CAD"), recover=snapshot)
+        self.assertEqual(profiles.load_profiles()[profile.short], profile)
+
+    def test_invalid_charge_fields_rejected_on_import_but_safe_in_existing_library(self):
+        path = self.folder / "charges.json"
+        for key, char in (("zh", "\x00"), ("en", "\ud800"), ("code", "\ufffe"), ("volume", "\x0b")):
+            entries = [{"zh": "正常"}, {"zh": "测试", key: "Test" + char}]
+            path.write_text(json.dumps({"charges": entries}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, f"第 2 条.*{key}.*DOCX"):
+                rx.load_penal_code(path, for_import=True)
+            with self.assertRaises(ValueError):
+                profiles.import_library(entries)
+            self.assertEqual(rx.load_penal_code(path)[1][key], "Test�")
+        self.assertEqual(list(self.folder.iterdir()), [path])
+
+    def test_legacy_charge_copies_export_without_mutating_draft(self):
+        data = {"suspects": [{"charges_list": ["Test\x01A", "Valid 😀"]}, {"charges": "Old\uffffB"}]}
+        path = self.folder / "legacy.docx"
+        rx.export_docx(str(path), data)
+        body = Document(path).element.body.xml
+        for label in ("Test�A", "Valid 😀", "Old�B"):
+            self.assertIn(label, body)
+        self.assertEqual(data["suspects"][0]["charges_list"][0], "Test\x01A")
 
     def test_edited_lspd_filename(self):
         data = {"case_no": "DR-2026-0001", "institution": replace(profiles.DEFAULT, logo="")}

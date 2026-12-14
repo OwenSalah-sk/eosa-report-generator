@@ -65,15 +65,26 @@ SHERIFF = Institution("LSSD", "洛圣都县警局", "Los Santos County Sheriff's
                        ("巡逻部 Patrol Division", "侦查部 Detective Division", "羁押部 Custody Division"))
 
 
-def load_profiles():
+def load_profiles(*, damaged=None):
     profiles = {item.short: item for item in (DEFAULT, SHERIFF)}
     for path in sorted(PROFILE_DIR.glob("profile-*.json")):
-        try:
-            profile = Institution(**json.loads(path.read_text(encoding="utf-8")))
-            if path.name == f"profile-{profile.short}.json":
-                profiles[profile.short] = profile
-        except (OSError, ValueError, TypeError):
+        match = re.fullmatch(r"profile-([A-Z0-9]{1,10})\.json", path.name)
+        if not match:
             continue
+        try:
+            content = path.read_bytes()
+        except OSError:
+            continue
+        short = match.group(1)
+        try:
+            profile = Institution(**json.loads(content.decode("utf-8-sig")))
+            if profile.short != short:
+                raise ValueError("机构简称与文件名不匹配。")
+        except (ValueError, TypeError, RecursionError):
+            if damaged is not None:
+                damaged[short] = content
+            continue
+        profiles[short] = profile
     return profiles
 
 
@@ -93,7 +104,7 @@ class ProfileConflict(ValueError):
     pass
 
 
-def save_profile(profile, original=None):
+def save_profile(profile, original=None, *, recover=None):
     content = json.dumps(asdict(profile), ensure_ascii=False, indent=2).encode()
     PROFILE_DIR.mkdir(parents=True, exist_ok=True)
     filename = f"profile-{profile.short}.json"
@@ -108,10 +119,18 @@ def save_profile(profile, original=None):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except (BlockingIOError, PermissionError) as error:
             raise ProfileConflict("其他窗口正在保存机构，请稍后重试。") from error
-        current = load_profiles().get(profile.short)
-        if original is None and (current is not None or (PROFILE_DIR / filename).exists()):
+        damaged = {}
+        current = load_profiles(damaged=damaged).get(profile.short)
+        if recover is not None:
+            if damaged.get(profile.short) != recover:
+                raise ProfileConflict("原配置已变化，请重新确认后再重建。")
+            with NamedTemporaryFile(dir=PROFILE_DIR, prefix=filename + ".", suffix=".bak", delete=False) as backup:
+                backup.write(recover)
+        elif profile.short in damaged:
+            raise ProfileConflict("此机构的配置已损坏，请确认备份后重建。")
+        elif original is None and (current is not None or (PROFILE_DIR / filename).exists()):
             raise ProfileConflict("机构简称已存在，请更换简称或编辑已有机构。")
-        if original is not None and current != original:
+        elif original is not None and current != original:
             raise ProfileConflict("此机构已在其他窗口更改。请关闭编辑窗口，重新打开最新配置后再修改。")
         _store(filename, content)
 
@@ -127,8 +146,20 @@ def import_logo(path):
     return _store(sha256(content).hexdigest() + ".png", content)
 
 
+INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def validate_charge(entry, index):
+    for key in ("zh", "en", "code", "volume"):
+        match = INVALID_XML.search(str(entry.get(key, "")))
+        if match:
+            raise ValueError(f"第 {index} 条法条的 {key} 字段含 DOCX 不支持的字符 U+{ord(match.group()):04X}，请修正后重新导入。")
+
+
 def import_library(entries):
     if not entries:
         raise ValueError("未找到有效法条，请检查 JSON 格式。")
+    for index, entry in enumerate(entries, 1):
+        validate_charge(entry, index)
     content = json.dumps(entries, ensure_ascii=False).encode()
     return _store(sha256(content).hexdigest() + ".json", content)

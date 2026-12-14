@@ -16,7 +16,7 @@ import sys
 from datetime import datetime
 from xml.sax.saxutils import escape
 
-from institution import DEFAULT, DEPARTMENT_PAIRS
+from institution import DEFAULT, DEPARTMENT_PAIRS, INVALID_XML, validate_charge
 
 # ---------------------------------------------------------------- 法条库
 
@@ -37,7 +37,7 @@ def resource_path(relative: str) -> str:
 _PENAL_CACHE = None
 
 
-def load_penal_code(custom_path=None) -> list:
+def load_penal_code(custom_path=None, *, for_import=False) -> list:
     """优先读取自备法条库，无可用条目时使用内置角色扮演法条库。"""
     global _PENAL_CACHE
     if custom_path is None and _PENAL_CACHE is not None:
@@ -60,22 +60,28 @@ def load_penal_code(custom_path=None) -> list:
         if not isinstance(entries, list):
             continue
         items = []
-        for entry in entries:
+        for index, entry in enumerate(entries, 1):
             if not isinstance(entry, dict):
                 continue
-            zh = str(entry.get("zh", "") or "").strip()
-            en = str(entry.get("en", "") or "").strip()
-            code = str(entry.get("code", "") or "").strip()
+            if for_import:
+                validate_charge(entry, index)
+            zh = _charge_text(entry.get("zh"))
+            en = _charge_text(entry.get("en"))
+            code = _charge_text(entry.get("code"))
             if zh or en:
                 item = {"zh": zh, "en": en, "code": code}
                 if entry.get("volume"):
-                    item["volume"] = str(entry["volume"]).strip()
+                    item["volume"] = _charge_text(entry["volume"])
                 items.append(item)
         if items:
             if custom_path is None:
                 _PENAL_CACHE = items
             return items
     return []
+
+
+def _charge_text(value):
+    return INVALID_XML.sub("�", str(value or "")).strip()
 
 
 def charge_citation(entry: dict) -> str:
@@ -284,8 +290,8 @@ def _suspects(data: dict) -> list:
         name = str(item.get("name", "") or "").strip()
         dob = _fmt_dt(str(item.get("dob", "") or "").strip())
         sex = sex_key(item.get("sex"))
-        charges = str(item.get("charges", "") or "").strip()
-        lines = [str(x).strip() for x in (item.get("charges_list") or []) if str(x).strip()]
+        charges = _charge_text(item.get("charges"))
+        lines = [text for value in (item.get("charges_list") or []) if (text := _charge_text(value))]
         if not lines and charges:
             lines = [part.strip() for part in re.split(r"[；;\n]", charges) if part.strip()]
         numbered = [f"{idx}. {text}" for idx, text in enumerate(lines, 1)]

@@ -30,7 +30,8 @@ class InstitutionEntry(ttk.Frame):
     def __init__(self, parent, current, department, enter, cancel=None):
         super().__init__(parent, padding=28)
         self.enter = enter
-        self.profiles = profiles.load_profiles()
+        self.damaged = {}
+        self.profiles = profiles.load_profiles(damaged=self.damaged)
         self.profiles.setdefault(current.short, current)
         self.badge = ttk.Label(self, anchor="center", font=("Arial", 22, "bold"))
         self.badge.pack(pady=(0, 12))
@@ -44,6 +45,7 @@ class InstitutionEntry(ttk.Frame):
         ttk.Label(self, text="所属部门 / Department").pack(anchor="w")
         self.department = ttk.Combobox(self, state="readonly")
         self.department.pack(fill="x", pady=(4, 16))
+        self.recovery_notice = ttk.Label(self, wraplength=440, foreground="#994500")
         actions = ttk.Frame(self)
         actions.pack(fill="x")
         ttk.Button(actions, text="＋ 新建机构", command=lambda: self.edit(None)).pack(side="left")
@@ -58,6 +60,12 @@ class InstitutionEntry(ttk.Frame):
         return list(self.profiles.values())[self.agency.current()]
 
     def select(self, profile, department):
+        if self.damaged:
+            names = "、".join(self.damaged)
+            self.recovery_notice.configure(text=f"配置损坏：{names}。可用原简称新建机构，或编辑列表中已有的机构，保存时备份并重建。")
+            self.recovery_notice.pack(fill="x", before=self.enter_button, pady=(8, 0))
+        else:
+            self.recovery_notice.pack_forget()
         self.agency.configure(values=[f"{item.short}  ·  {item.name_cn}" for item in self.profiles.values()])
         self.agency.current(list(self.profiles).index(profile.short))
         self.refresh(department)
@@ -114,7 +122,7 @@ class InstitutionEntry(ttk.Frame):
                     if key == "logo":
                         assets[key] = profiles.import_logo(path)
                     else:
-                        assets[key] = profiles.import_library(rx.load_penal_code(path))
+                        assets[key] = profiles.import_library(rx.load_penal_code(path, for_import=True))
                 except (OSError, ValueError, Image.DecompressionBombError) as error:
                     messagebox.showerror("导入失败", str(error), parent=dialog)
                     return
@@ -139,15 +147,22 @@ class InstitutionEntry(ttk.Frame):
             names = tuple(dict.fromkeys(line.strip() for line in lines if line.strip()))
             try:
                 profile = profiles.Institution(**values, departments=names, **assets)
-                profiles.save_profile(profile, original)
+                damaged = self.damaged.get(profile.short)
+                if damaged is not None and not messagebox.askyesno(
+                        "备份并重建机构", f"{profile.short} 配置损坏。是否将原文件备份为 .bak，并使用当前填写的内容重建？\n"
+                        f"备份目录：{profiles.PROFILE_DIR}", parent=dialog):
+                    return
+                profiles.save_profile(profile, original, recover=damaged)
             except profiles.ProfileConflict as error:
-                self.profiles = profiles.load_profiles()
+                self.damaged.clear()
+                self.profiles = profiles.load_profiles(damaged=self.damaged)
                 self.select(self.profiles.get(profile.short, self.profiles[profiles.DEFAULT.short]), None)
                 messagebox.showerror("保存冲突", str(error), parent=dialog)
                 return
             except (OSError, ValueError) as error:
                 messagebox.showerror("无法保存机构", str(error), parent=dialog)
                 return
+            self.damaged.pop(profile.short, None)
             self.profiles[profile.short] = profile
             self.select(profile, self.department.get() if original else None)
             dialog.destroy()
