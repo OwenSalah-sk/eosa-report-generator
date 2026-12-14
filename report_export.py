@@ -54,7 +54,7 @@ def load_penal_code(custom_path=None, *, for_import=False) -> list:
         try:
             with open(path, encoding="utf-8-sig") as fh:
                 raw = json.load(fh)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             continue
         entries = raw.get("charges", []) if isinstance(raw, dict) else raw
         if not isinstance(entries, list):

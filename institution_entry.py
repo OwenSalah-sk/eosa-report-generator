@@ -82,7 +82,19 @@ class InstitutionEntry(ttk.Frame):
         self.badge.configure(image=self.photo if path else "", text=profile.short)
 
     def submit(self):
-        self.enter(self.selected(), self.department.get())
+        selected = self.selected()
+        department = self.department.get()
+        damaged = {}
+        latest = profiles.load_profiles(damaged=damaged)
+        current = latest.get(selected.short)
+        if current != selected or damaged.get(selected.short) != self.damaged.get(selected.short):
+            self.profiles = latest
+            self.damaged = damaged
+            self.select(current or latest[profiles.DEFAULT.short], department if current else None)
+            messagebox.showwarning("机构配置已变化", f"{selected.short} 的配置已更改或不可用。已刷新列表，请重新确认机构和部门。",
+                                   parent=self.winfo_toplevel())
+            return
+        self.enter(current, department)
 
     def edit(self, original):
         dialog = tk.Toplevel(self)

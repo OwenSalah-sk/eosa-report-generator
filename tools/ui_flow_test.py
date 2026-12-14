@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import tkinter as tk
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from unittest.mock import patch
@@ -266,6 +267,14 @@ with tempfile.TemporaryDirectory() as folder, patch.object(profiles, "PROFILE_DI
     entry.agency.current(list(entry.profiles).index(custom.short))
     entry.refresh()
     entry.department.current(1)
+    updated = replace(custom, name_cn="更新后的测试局", departments=("新部门", "第二处"))
+    profiles.save_profile(updated, custom)
+    with patch.object(app.messagebox, "showwarning") as warning:
+        entry.submit()
+        check("stale entry reloads and requires confirmation", warning.called and entry.winfo_exists()
+              and entry.selected() == updated and entry.department.get() == "第二处"
+              and ui.profile == profiles.DEFAULT)
+    custom = updated
     with patch.object(app.messagebox, "askokcancel", return_value=False) as review:
         entry.submit()
         check("cancel cross-library review keeps original draft", review.called and entry.winfo_exists()
@@ -286,7 +295,7 @@ with tempfile.TemporaryDirectory() as folder, patch.object(profiles, "PROFILE_DI
     check("custom filename", rx.default_filename(switched, "PDF") == "TEST CAD-2026-0001.pdf")
     (Path(folder) / library).unlink()
     with patch.object(app.messagebox, "askokcancel", return_value=False):
-        check("decline library fallback", not ui._apply_profile(custom, "第一处") and not ui.library_fallback
+        check("decline library fallback", not ui._apply_profile(custom, "新部门") and not ui.library_fallback
               and ui.dept_var.get() == "第二处" and ui.library[0]["code"] == "T01")
     with patch.object(app.messagebox, "askokcancel", return_value=True) as review:
         ui._apply_profile(custom, "第二处")

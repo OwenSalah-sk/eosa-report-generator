@@ -78,6 +78,13 @@ class InstitutionTests(unittest.TestCase):
             profiles.save_profile(replace(profile, prefix="CAD"), recover=snapshot)
         self.assertEqual(profiles.load_profiles()[profile.short], profile)
 
+    def test_deep_json_allows_fallback_and_rejects_import(self):
+        path = self.folder / "deep.json"
+        path.write_text('{"charges":[{"zh":"Test"}],"metadata":' + '[' * 10000 + ']' * 10000 + '}')
+        self.assertEqual(rx.load_penal_code(path), [])
+        with self.assertRaisesRegex(ValueError, "未找到有效法条"):
+            profiles.import_library(rx.load_penal_code(path, for_import=True))
+
     def test_invalid_charge_fields_rejected_on_import_but_safe_in_existing_library(self):
         path = self.folder / "charges.json"
         for key, char in (("zh", "\x00"), ("en", "\ud800"), ("code", "\ufffe"), ("volume", "\x0b")):
