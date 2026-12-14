@@ -9,6 +9,7 @@ import calendar as calendar_mod
 import hashlib
 import os
 import re
+import sys
 import tempfile
 import time
 import traceback
@@ -26,12 +27,14 @@ from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageTk
 
+import institution as profiles
+from institution_entry import InstitutionEntry, logo_path
 import report_export as rx
 from release_update import UpdateCheckError, check_for_update
 from report_export import resource_path
 
-APP_NAME = "洛圣都警察局报告填写器"
-APP_NAME_EN = "LOS SANTOS POLICE DEPARTMENT · REPORT GENERATOR"
+APP_NAME = f"{profiles.DEFAULT.name_cn}报告填写器"
+APP_NAME_EN = f"{profiles.DEFAULT.name_en.upper()} · REPORT GENERATOR"
 APP_VERSION = "v0.1.4"
 
 NAVY = "#0A2A43"
@@ -1957,7 +1960,7 @@ class ChargeField(tk.Frame):
 # ---------------------------------------------------------------- 嫌疑人编辑
 
 class SuspectRow(tk.Frame):
-    def __init__(self, parent, index, on_change, on_remove):
+    def __init__(self, parent, index, on_change, on_remove, library=None):
         super().__init__(parent, bg=CARD)
         self.on_change = on_change
         self.index_var = tk.StringVar(value=f"#{index}")
@@ -1989,7 +1992,7 @@ class SuspectRow(tk.Frame):
         self.cal_btn.pack(side=tk.LEFT, padx=(4, 0))
         self.dob.widget.bind("<FocusOut>", self._dob_changed, add="+")
 
-        self.charges = ChargeField(self, on_change=on_change, width=160)
+        self.charges = ChargeField(self, on_change=on_change, width=160, library=library)
         self.charges.grid(row=0, column=4, sticky="ew", padx=(0, 8))
 
         self.remove_btn = tk.Button(
@@ -2066,7 +2069,8 @@ class SuspectRow(tk.Frame):
 
 
 class SuspectsEditor(tk.Frame):
-    def __init__(self, parent, on_change):
+    def __init__(self, parent, on_change, library=None):
+        self.library = library
         super().__init__(parent, bg=CARD)
         self.on_change = on_change
         self.rows = []
@@ -2090,7 +2094,7 @@ class SuspectsEditor(tk.Frame):
         if len(self.rows) >= 10:
             messagebox.showinfo("提示", "最多添加 10 名嫌疑人。")
             return None
-        row = SuspectRow(self.container, len(self.rows) + 1, self.on_change, self.remove_row)
+        row = SuspectRow(self.container, len(self.rows) + 1, self.on_change, self.remove_row, self.library)
         row.pack(fill=tk.X, pady=(0, 10))
         self.rows.append(row)
         if focus:
@@ -2121,7 +2125,7 @@ class SuspectsEditor(tk.Frame):
             row.destroy()
         self.rows = []
         for idx, item in enumerate(items or [], 1):
-            row = SuspectRow(self.container, idx, self.on_change, self.remove_row)
+            row = SuspectRow(self.container, idx, self.on_change, self.remove_row, self.library)
             row.pack(fill=tk.X, pady=(0, 10))
             row.fill(item.get("name", ""), item.get("dob", ""), item.get("charges", ""),
                      item.get("sex", ""))
@@ -2668,9 +2672,11 @@ class ReportApp:
         self._check_updates_on_startup = check_updates_on_startup
         self.fields = {}
         self.last_dir = os.path.join(os.path.expanduser("~"), "Desktop")
-        self.logo_path = resource_path(os.path.join("assets", "seal.png"))
-        if not os.path.isfile(self.logo_path):
-            self.logo_path = resource_path(os.path.join("assets", "lspd-brand.png"))
+        self.profile = profiles.DEFAULT
+        self.department = self.profile.departments[0]
+        self.logo_path = logo_path(self.profile)
+        self.library = rx.load_penal_code()
+        self.library_fallback = False
 
         self.root.title(f"{APP_NAME}  |  {APP_NAME_EN}")
         self.root.geometry("1500x940")
@@ -2679,9 +2685,96 @@ class ReportApp:
         self._set_icon()
         self._init_style()
         if animate_startup:
-            play_opening_animation(root, self._show_form)
+            play_opening_animation(root, self._show_entry)
         else:
             self._show_form()
+
+    def _show_entry(self):
+        switching = hasattr(self, "preview")
+        parent = self.root
+        if switching:
+            parent = tk.Toplevel(self.root)
+            parent.title("切换机构与部门")
+            parent.transient(self.root)
+            parent.grab_set()
+
+        def enter(profile, department):
+            if not self._apply_profile(profile, department, parent):
+                return
+            if switching:
+                parent.destroy()
+            else:
+                entry.destroy()
+
+        department = self.dept_var.get() if switching else self.department
+        entry = InstitutionEntry(parent, self.profile, department, enter,
+                                 parent.destroy if switching else None)
+        if switching:
+            entry.pack()
+        else:
+            entry.place(relx=0.5, rely=0.5, anchor="center")
+
+    def _apply_profile(self, profile, department, parent=None):
+        parent = parent or self.root
+        library_path = profiles.PROFILE_DIR / profile.library if profile.library else None
+        dedicated = rx.load_penal_code(library_path) if library_path else None
+        fallback = bool(library_path and not dedicated)
+        if fallback and not messagebox.askokcancel(
+                "专属法条库不可用", f"{profile.short} 的专属法条库缺失或无有效条目。是否临时使用公共库？\n"
+                "可取消并在「编辑机构 / Logo」重新导入专属库。", parent=parent):
+            return False
+        library = dedicated or rx.load_penal_code()
+        if hasattr(self, "suspects") and (library != self.library or fallback != self.library_fallback
+                                          or profile.library != self.profile.library):
+            retained = [f"#{index}  {row.charges.get()}" for index, row in enumerate(self.suspects.rows, 1)
+                        if row.charges.tags]
+            if retained and not messagebox.askokcancel(
+                    "复核跨库罪名", "以下条目来自切换前的草稿，不会自动替换。请核对是否适用于新法条库：\n\n"
+                    + "\n".join(retained) + "\n\n确认适用并保留？取消可返回修改。", parent=parent):
+                return False
+        old_prefix = self.profile.prefix
+        case = self.fields.get("case_no")
+        number = case.get() if case else ""
+        replace_prefix = False
+        if old_prefix != profile.prefix and number.startswith(old_prefix + "-"):
+            replace_prefix = messagebox.askyesno(
+                "更新案件编号", f"是否将编号前缀 {old_prefix} 改为 {profile.prefix}？其余部分将保留。", parent=parent)
+
+        try:
+            with profiles.profile_lock(read_only=True):
+                if profiles.load_profiles().get(profile.short) != profile or department not in profile.departments:
+                    raise profiles.ProfileConflict(f"{profile.short} 的配置在确认期间已更改。")
+                if library_path and rx.load_penal_code(library_path) != dedicated:
+                    raise profiles.ProfileConflict(f"{profile.short} 的法条库在确认期间已更改。")
+                self.logo_path = logo_path(profile)
+                self.profile = profile
+                self.department = department
+                self.library = library
+                self.library_fallback = fallback
+        except OSError as error:
+            messagebox.showerror("无法核对机构配置", str(error), parent=parent)
+            return False
+        if not hasattr(self, "preview"):
+            self._show_form()
+            return True
+        self._refresh_header()
+        self.preview.logo_path = self.logo_path
+        self.dept_combo.close()
+        self.dept_combo.values = list(profile.departments)
+        self.dept_var.set(department)
+        self.suspects.library = self.library
+        for row in self.suspects.rows:
+            row.charges._hide_popup()
+            row.charges.library = self.library
+        self.case_label.set(f"案件编号 {profile.prefix}#")
+        case.hint = f"{profile.prefix}-2026-0001"
+        if not number:
+            case.clear()
+        elif replace_prefix:
+            case.set(profile.prefix + number[len(old_prefix):])
+        self.status_var.set(f"当前机构：{profile.short} · {department}")
+        self.schedule_preview()
+        return True
 
     def _show_form(self):
         self._build()
@@ -2793,6 +2886,9 @@ class ReportApp:
             style.theme_use("clam")
         except tk.TclError:
             pass
+        style.configure("Enter.TButton", font=(FONT_CN, 11, "bold"), background=NAVY,
+                        foreground=CARD, padding=10, borderwidth=0)
+        style.map("Enter.TButton", background=[("active", INK)])
         style.configure(
             "Update.TButton",
             font=(UI_FONT, 10), padding=(14, 5), width=-12,
@@ -2827,25 +2923,19 @@ class ReportApp:
         inner = tk.Frame(header, bg=CARD, padx=20, pady=8)
         inner.pack(fill=tk.X)
 
-        seal_png = resource_path(os.path.join("assets", "seal_128.png"))
-        if not os.path.exists(seal_png):
-            seal_png = self.logo_path
-        try:
-            with Image.open(seal_png) as image:
-                self.logo_image = ImageTk.PhotoImage(image.convert("RGBA").resize((46, 46), Image.LANCZOS))
-        except (OSError, tk.TclError):
-            self.logo_image = None
-        if self.logo_image is not None:
-            tk.Label(inner, image=self.logo_image, bg=CARD).pack(side=tk.LEFT, padx=(0, 12))
-
+        self.badge = tk.Label(inner, bg=CARD, bd=0)
+        self.badge.pack(side=tk.LEFT)
         titles = tk.Frame(inner, bg=CARD)
-        titles.pack(side=tk.LEFT)
-        tk.Label(titles, text=APP_NAME, font=(FONT_CN, 19, "bold"), bg=CARD, fg=INK).pack(anchor="w")
-        tk.Label(titles, text=APP_NAME_EN, font=(FONT_EN, 9), bg=CARD, fg=MUTED).pack(anchor="w", pady=(3, 0))
+        self.title_cn = tk.Label(titles, font=(FONT_CN, 19, "bold"), bg=CARD, fg=INK)
+        self.title_cn.pack(anchor="w")
+        self.title_en = tk.Label(titles, font=(FONT_EN, 9), bg=CARD, fg=MUTED)
+        self.title_en.pack(anchor="w", pady=(3, 0))
 
         right = tk.Frame(inner, bg=CARD)
         right.pack(side=tk.RIGHT)
-        tk.Label(right, text=f"LSPD · {APP_VERSION}", font=(FONT_EN, 10), bg=CARD, fg=NAVY).pack(anchor="e")
+        self.version_label = tk.Label(right, font=(FONT_EN, 10), bg=CARD, fg=NAVY)
+        self.version_label.pack(anchor="e")
+        self._refresh_header()
         tk.Label(right, text="PDF / PNG / TXT / DOCX", font=(UI_FONT, 9), bg=CARD, fg=MUTED).pack(anchor="e", pady=(2, 0))
         tk.Label(right, text="OwenSalah-sk / OwenTydon", font=(FONT_EN, 8), bg=CARD, fg=MUTED).pack(anchor="e", pady=(3, 0))
 
@@ -2854,9 +2944,28 @@ class ReportApp:
             cursor="hand2", command=self._check_for_updates,
         )
         self.update_button.pack(side=tk.RIGHT, padx=(0, 12))
+        ttk.Button(inner, text="切换机构 / 部门", style="Update.TButton",
+                   command=self._show_entry).pack(side=tk.RIGHT, padx=(0, 12))
+        titles.pack(side=tk.LEFT)
 
         tk.Frame(self.root, bg=NAVY, height=2).pack(fill=tk.X)
         tk.Frame(self.root, bg=GOLD, height=1).pack(fill=tk.X)
+
+    def _refresh_header(self):
+        title = f"{self.profile.name_cn}报告填写器"
+        english = f"{self.profile.name_en.upper()} · REPORT GENERATOR"
+        self.root.title(f"{title}  |  {english}")
+        self.title_cn.configure(text=title)
+        self.title_en.configure(text=english)
+        warning = " · 专属库不可用，临时使用公共库" if self.library_fallback else ""
+        self.version_label.configure(text=f"{self.profile.short} · {APP_VERSION}{warning}")
+        self.logo_image = None
+        badge_path = logo_path(self.profile, interface=True)
+        if badge_path:
+            with Image.open(badge_path) as image:
+                self.logo_image = ImageTk.PhotoImage(image.convert("RGBA").resize((46, 46), Image.LANCZOS))
+        self.badge.configure(image=self.logo_image or "")
+        self.badge.pack_configure(padx=(0, 12 if self.logo_image else 0))
 
     def _build_main(self):
         main = tk.Frame(self.root, bg=BG)
@@ -3041,7 +3150,8 @@ class ReportApp:
         holder = tk.Frame(body, bg=CARD)
         holder.grid(row=row, column=col, columnspan=span, sticky="ew", padx=(0, pad_right), pady=(0, 18))
         if label:
-            tk.Label(holder, text=label, font=(UI_FONT, 9), bg=CARD, fg=INK,
+            options = {"textvariable": label} if isinstance(label, tk.StringVar) else {"text": label}
+            tk.Label(holder, **options, font=(UI_FONT, 9), bg=CARD, fg=INK,
                      anchor="w").pack(fill=tk.X, pady=(0, 6))
         return holder
 
@@ -3071,7 +3181,8 @@ class ReportApp:
         # 01 案件信息
         self._section("01", "案件信息", "CASE INFORMATION")
         body = self._card()
-        self._entry(body, 0, 0, "案件编号 DR#", "case_no", hint="DR-2026-0001")
+        self.case_label = tk.StringVar(value=f"案件编号 {self.profile.prefix}#")
+        self._entry(body, 0, 0, self.case_label, "case_no", hint=f"{self.profile.prefix}-2026-0001")
         self._entry(body, 0, 1, "案件类别 Crime Type", "crime_type", hint="Burglary / Residential", pad_right=0)
 
         self.incident = self._date(body, 1, 0, "事发时间 Occurrence")
@@ -3087,9 +3198,9 @@ class ReportApp:
         holder = tk.Frame(body, bg=CARD)
         holder.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 18))
         tk.Label(holder, text="所属部门 Department", font=(UI_FONT, 9), bg=CARD, fg=INK, anchor="w").pack(fill=tk.X, pady=(0, 6))
-        self.dept_var = tk.StringVar(value=rx.DEPARTMENTS[0])
-        self.dept_combo = SearchCombo(holder, rx.DEPARTMENTS, self.dept_var, on_change=self.schedule_preview,
-                                      placeholder="搜索部门，如 Detective / 侦探")
+        self.dept_var = tk.StringVar(value=self.department)
+        self.dept_combo = SearchCombo(holder, self.profile.departments, self.dept_var, on_change=self.schedule_preview,
+                                      placeholder="搜索所属部门")
         self.dept_combo.pack(fill=tk.X)
 
         people = tk.Frame(body, bg=CARD)
@@ -3103,7 +3214,7 @@ class ReportApp:
         # 03 涉案嫌疑人
         self._section("03", "涉案嫌疑人", "SUSPECTS")
         pad = self._round_card()
-        self.suspects = SuspectsEditor(pad, self.schedule_preview)
+        self.suspects = SuspectsEditor(pad, self.schedule_preview, self.library)
         self.suspects.pack(fill=tk.X)
         self.suspects.add_row(focus=False)
 
@@ -3128,7 +3239,7 @@ class ReportApp:
         self._section("06", "水印", "WATERMARK")
         body = self._card()
         self._entry(body, 0, 0, "水印文字 Watermark Text", "watermark",
-                    hint="留空则不加，例如：LSPD · 内部资料")
+                    hint="留空则不加，例如：内部资料")
         self.badge_wm_var = tk.BooleanVar(value=rx.BADGE_WATERMARK)
         holder = self._holder(body, 0, 1, "图片水印 Image Watermark", pad_right=0)
         self.badge_wm = CheckField(
@@ -3230,7 +3341,8 @@ class ReportApp:
         if hasattr(self, "incident"):
             data["incident_dt"] = self.incident.get()
             data["report_dt"] = self.report_dt.get()
-        data["department"] = self.dept_var.get().strip() if hasattr(self, "dept_var") else rx.DEPARTMENTS[0]
+        data["institution"] = self.profile
+        data["department"] = self.dept_var.get().strip() if hasattr(self, "dept_var") else self.department
         data["suspects"] = self.suspects.data() if hasattr(self, "suspects") else []
         data["badge_watermark"] = (bool(self.badge_wm_var.get())
                                    if hasattr(self, "badge_wm_var") else rx.BADGE_WATERMARK)
@@ -3273,7 +3385,7 @@ class ReportApp:
             widget.clear()
         if hasattr(self, "badge_wm_var"):
             self.badge_wm_var.set(False)
-        self.dept_var.set(rx.DEPARTMENTS[0])
+        self.dept_var.set(self.department)
         now = datetime.now()
         self.report_dt.set(date.today(), now.strftime("%H:%M"))
         self.incident.clear()
@@ -3288,7 +3400,7 @@ class ReportApp:
 
     def fill_sample(self):
         sample = {
-            "case_no": "DR-2026-0001",
+            "case_no": f"{self.profile.prefix}-2026-0001",
             "crime_type": "Burglary / Residential",
             "location": "1240 W 3rd Street, Los Santos, San Andreas",
             "area": "Rampart Area",
@@ -3302,7 +3414,7 @@ class ReportApp:
                          "residential burglary. The reporting party stated that she returned home "
                          "to find the rear sliding door shattered and several items missing. "
                          "A canvass of the immediate area was conducted; no suspects were located. "
-                         "Physical evidence was collected and booked under DR-2026-0001.",
+                         f"Physical evidence was collected and booked under {self.profile.prefix}-2026-0001.",
             "disposition": "Report taken. Detectives notified. Follow-up canvass scheduled; "
                            "security footage requested from the neighbor at 1236 W 3rd Street.",
         }
@@ -3318,7 +3430,7 @@ class ReportApp:
             {"role": "受害人 Victim", "name": "J. Coleman (resident)", "sex": "女 female"},
             {"role": "目击者 Witness", "name": "L. Park", "sex": "男 male"},
         ])
-        self.dept_var.set(rx.DEPARTMENTS[2])
+        self.dept_var.set(self.profile.departments[2] if self.profile == profiles.DEFAULT else self.department)
         now = datetime.now()
         self.incident.set(date(2026, 12, 10), "22:40")
         self.report_dt.set(date.today(), now.strftime("%H:%M"))
@@ -3366,7 +3478,7 @@ class ReportApp:
 
         if not data.get("case_no"):
             self.fields["case_no"].focus()
-            if not messagebox.askyesno("缺少案件编号", "尚未填写案件编号（DR#）。\n仍要继续导出吗？"):
+            if not messagebox.askyesno("缺少案件编号", f"尚未填写案件编号（{self.profile.prefix}#）。\n仍要继续导出吗？"):
                 return
         if fmt not in rx.EXPORTERS:
             messagebox.showerror("导出失败", f"不支持的格式：{fmt}")
@@ -3408,6 +3520,35 @@ class ReportApp:
                 pass
 
 
+def _smoke_test(app):
+    root = app.root
+    passed = False
+
+    def verify_form():
+        nonlocal passed
+        case = app.fields["case_no"]
+        case.set("DR-2026-0001")
+        passed = (case.widget.winfo_viewable() and app.collect()["case_no"] == "DR-2026-0001"
+                  and app.preview.winfo_viewable() and app.update_button.winfo_viewable()
+                  and app.update_button.instate(["!disabled"]) and bool(app.update_button.cget("command")))
+        root.quit()
+
+    def confirm_entry():
+        for child in root.winfo_children():
+            if isinstance(child, InstitutionEntry) and child.enter_button.winfo_viewable():
+                child.enter_button.invoke()
+                root.after(100, verify_form)
+                return
+        root.after(100, confirm_entry)
+
+    root.report_callback_exception = lambda *_: root.quit()
+    root.after(25000, root.quit)
+    root.after_idle(confirm_entry)
+    root.mainloop()
+    root.destroy()
+    return 0 if passed else 1
+
+
 def main():
     root = tk.Tk()
     root.withdraw()
@@ -3416,8 +3557,11 @@ def main():
     except tk.TclError:
         pass
     resolve_fonts(root)
-    ReportApp(root, animate_startup=True, check_updates_on_startup=True)
+    smoke_test = "--smoke-test" in sys.argv
+    app = ReportApp(root, animate_startup=True, check_updates_on_startup=not smoke_test)
     root.deiconify()
+    if smoke_test:
+        raise SystemExit(_smoke_test(app))
     root.mainloop()
 
 
