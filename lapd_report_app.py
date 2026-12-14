@@ -2580,13 +2580,14 @@ class ReportApp:
 
     def _apply_profile(self, profile, department, parent=None):
         parent = parent or self.root
-        library = rx.load_penal_code(profiles.PROFILE_DIR / profile.library) if profile.library else None
-        fallback = bool(profile.library and not library)
+        library_path = profiles.PROFILE_DIR / profile.library if profile.library else None
+        dedicated = rx.load_penal_code(library_path) if library_path else None
+        fallback = bool(library_path and not dedicated)
         if fallback and not messagebox.askokcancel(
                 "专属法条库不可用", f"{profile.short} 的专属法条库缺失或无有效条目。是否临时使用公共库？\n"
                 "可取消并在「编辑机构 / Logo」重新导入专属库。", parent=parent):
             return False
-        library = library or rx.load_penal_code()
+        library = dedicated or rx.load_penal_code()
         if hasattr(self, "suspects") and (library != self.library or fallback != self.library_fallback
                                           or profile.library != self.profile.library):
             retained = [f"#{index}  {row.charges.get()}" for index, row in enumerate(self.suspects.rows, 1)
@@ -2595,12 +2596,28 @@ class ReportApp:
                     "复核跨库罪名", "以下条目来自切换前的草稿，不会自动替换。请核对是否适用于新法条库：\n\n"
                     + "\n".join(retained) + "\n\n确认适用并保留？取消可返回修改。", parent=parent):
                 return False
-        previous = self.profile
-        self.profile = profile
-        self.department = department
-        self.logo_path = logo_path(profile)
-        self.library = library
-        self.library_fallback = fallback
+        old_prefix = self.profile.prefix
+        case = self.fields.get("case_no")
+        number = case.get() if case else ""
+        replace_prefix = False
+        if old_prefix != profile.prefix and number.startswith(old_prefix + "-"):
+            replace_prefix = messagebox.askyesno(
+                "更新案件编号", f"是否将编号前缀 {old_prefix} 改为 {profile.prefix}？其余部分将保留。", parent=parent)
+
+        try:
+            with profiles.profile_lock():
+                if profiles.load_profiles().get(profile.short) != profile or department not in profile.departments:
+                    raise profiles.ProfileConflict(f"{profile.short} 的配置在确认期间已更改。")
+                if library_path and rx.load_penal_code(library_path) != dedicated:
+                    raise profiles.ProfileConflict(f"{profile.short} 的法条库在确认期间已更改。")
+                self.logo_path = logo_path(profile)
+                self.profile = profile
+                self.department = department
+                self.library = library
+                self.library_fallback = fallback
+        except OSError as error:
+            messagebox.showerror("无法核对机构配置", str(error), parent=parent)
+            return False
         if not hasattr(self, "preview"):
             self._show_form()
             return True
@@ -2614,15 +2631,11 @@ class ReportApp:
             row.charges._hide_popup()
             row.charges.library = self.library
         self.case_label.set(f"案件编号 {profile.prefix}#")
-        case = self.fields["case_no"]
         case.hint = f"{profile.prefix}-2026-0001"
-        number = case.get()
         if not number:
             case.clear()
-        elif previous.prefix != profile.prefix and number.startswith(previous.prefix + "-"):
-            if messagebox.askyesno("更新案件编号", f"是否将编号前缀 {previous.prefix} 改为 {profile.prefix}？其余部分将保留。",
-                                   parent=parent):
-                case.set(profile.prefix + number[len(previous.prefix):])
+        elif replace_prefix:
+            case.set(profile.prefix + number[len(old_prefix):])
         self.status_var.set(f"当前机构：{profile.short} · {department}")
         self.schedule_preview()
         return True

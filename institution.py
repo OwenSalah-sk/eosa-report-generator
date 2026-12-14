@@ -1,6 +1,7 @@
 import json
 import os
 import re
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 from io import BytesIO
@@ -104,10 +105,9 @@ class ProfileConflict(ValueError):
     pass
 
 
-def save_profile(profile, original=None, *, recover=None):
-    content = json.dumps(asdict(profile), ensure_ascii=False, indent=2).encode()
+@contextmanager
+def profile_lock():
     PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-    filename = f"profile-{profile.short}.json"
     with (PROFILE_DIR / ".profiles.lock").open("a+b") as lock:
         try:
             if os.name == "nt":
@@ -118,7 +118,14 @@ def save_profile(profile, original=None, *, recover=None):
                 import fcntl
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except (BlockingIOError, PermissionError) as error:
-            raise ProfileConflict("其他窗口正在保存机构，请稍后重试。") from error
+            raise ProfileConflict("其他窗口正在使用机构配置，请稍后重试。") from error
+        yield
+
+
+def save_profile(profile, original=None, *, recover=None):
+    content = json.dumps(asdict(profile), ensure_ascii=False, indent=2).encode()
+    filename = f"profile-{profile.short}.json"
+    with profile_lock():
         damaged = {}
         current = load_profiles(damaged=damaged).get(profile.short)
         if recover is not None:

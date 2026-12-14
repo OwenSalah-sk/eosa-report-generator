@@ -279,13 +279,42 @@ with tempfile.TemporaryDirectory() as folder, patch.object(profiles, "PROFILE_DI
         entry.submit()
         check("cancel cross-library review keeps original draft", review.called and entry.winfo_exists()
               and ui.profile == profiles.DEFAULT and ui.collect()["suspects"] == data["suspects"])
+    revised = replace(custom, name_cn="复核期间更新的机构", departments=("新部门", "第二处", "第三处"))
+
+    def change_during_review(*args, **kwargs):
+        profiles.save_profile(revised, custom)
+        return True
+
+    with patch.object(app.messagebox, "askokcancel", side_effect=change_during_review), \
+            patch.object(app.messagebox, "askyesno", return_value=True), \
+            patch.object(app.messagebox, "showwarning") as warning:
+        entry.submit()
+        check("profile changed during review requires reconfirmation", warning.called and entry.winfo_exists()
+              and entry.selected() == revised and entry.department.get() == "第二处"
+              and ui.profile == profiles.DEFAULT and ui.collect()["case_no"] == data["case_no"]
+              and ui.collect()["suspects"] == data["suspects"])
+    custom = revised
+
+    def remove_during_prefix_confirmation(*args, **kwargs):
+        (Path(folder) / library).unlink()
+        return True
+
+    with patch.object(app.messagebox, "askokcancel", return_value=True), \
+            patch.object(app.messagebox, "askyesno", side_effect=remove_during_prefix_confirmation), \
+            patch.object(app.messagebox, "showwarning") as warning:
+        entry.submit()
+        check("library changed during prefix confirmation keeps draft", warning.called and entry.winfo_exists()
+              and ui.profile == profiles.DEFAULT and ui.library == rx.load_penal_code()
+              and ui.collect()["case_no"] == data["case_no"] and ui.collect()["department"] == data["department"])
+    profiles.import_library([{"zh": "测试条款", "code": "T01"}])
     with patch.object(app.messagebox, "askokcancel", return_value=True), \
             patch.object(app.messagebox, "askyesno", return_value=True):
         entry.submit()
     root.update()
     switched = ui.collect()
-    check("switch preserves draft", all(switched[key] == data[key] for key in
-                                       ("narrative", "officers", "suspects", "incident_dt")))
+    changed_fields = [key for key in ("narrative", "officers", "suspects", "incident_dt")
+                      if switched[key] != data[key]]
+    check("switch preserves draft", not changed_fields, ", ".join(changed_fields))
     check("switch updates department and prefix", switched["department"] == "第二处" and
           switched["case_no"] == "CAD-2026-0001" and ui.dept_combo.values == list(custom.departments))
     check("custom logo in preview", ui.preview.logo_path == str(Path(folder) / logo))
