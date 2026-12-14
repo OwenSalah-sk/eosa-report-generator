@@ -2438,11 +2438,20 @@ class PreviewPanel(tk.Frame):
 
     def _pan(self, event):
         """Shift+滚轮左右平移（拖拽之外的备选）。"""
+        self._flush_render()
         self.canvas.xview_scroll(int(-1 * (event.delta / 120)), "units")
         return "break"
 
+    def _flush_render(self):
+        """有待处理的缩放重绘就先立刻画完，否则它稍后按旧锚点把紧跟其后的平移拉回去。"""
+        if self._job is None:
+            return
+        self.after_cancel(self._job)
+        self.render()
+
     # 单击本身什么都不做，等指针挪出阈值才开始拖，免得抢掉“点空白处收面板”的默认行为
     def _drag_start(self, event):
+        self._flush_render()
         now = time.monotonic()
         px, py = self._last_press_pos if self._last_press_pos else (None, None)
         near = px is not None and abs(event.x - px) <= 6 and abs(event.y - py) <= 6
