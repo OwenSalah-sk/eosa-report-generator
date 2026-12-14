@@ -9,6 +9,7 @@ import calendar as calendar_mod
 import hashlib
 import os
 import re
+import sys
 import tempfile
 import traceback
 import webbrowser
@@ -2539,6 +2540,7 @@ class ReportApp:
         self.department = self.profile.departments[0]
         self.logo_path = logo_path(self.profile)
         self.library = rx.load_penal_code()
+        self.library_fallback = False
 
         self.root.title(f"{APP_NAME}  |  {APP_NAME_EN}")
         self.root.geometry("1500x940")
@@ -2561,11 +2563,12 @@ class ReportApp:
             parent.grab_set()
 
         def enter(profile, department):
+            if not self._apply_profile(profile, department, parent):
+                return
             if switching:
                 parent.destroy()
             else:
                 entry.destroy()
-            self._apply_profile(profile, department)
 
         department = self.dept_var.get() if switching else self.department
         entry = InstitutionEntry(parent, self.profile, department, enter,
@@ -2575,16 +2578,32 @@ class ReportApp:
         else:
             entry.place(relx=0.5, rely=0.5, anchor="center")
 
-    def _apply_profile(self, profile, department):
+    def _apply_profile(self, profile, department, parent=None):
+        parent = parent or self.root
+        library = rx.load_penal_code(profiles.PROFILE_DIR / profile.library) if profile.library else None
+        fallback = bool(profile.library and not library)
+        if fallback and not messagebox.askokcancel(
+                "专属法条库不可用", f"{profile.short} 的专属法条库缺失或无有效条目。是否临时使用公共库？\n"
+                "可取消并在「编辑机构 / Logo」重新导入专属库。", parent=parent):
+            return False
+        library = library or rx.load_penal_code()
+        if hasattr(self, "suspects") and (library != self.library or fallback != self.library_fallback
+                                          or profile.library != self.profile.library):
+            retained = [f"#{index}  {row.charges.get()}" for index, row in enumerate(self.suspects.rows, 1)
+                        if row.charges.tags]
+            if retained and not messagebox.askokcancel(
+                    "复核跨库罪名", "以下条目来自切换前的草稿，不会自动替换。请核对是否适用于新法条库：\n\n"
+                    + "\n".join(retained) + "\n\n确认适用并保留？取消可返回修改。", parent=parent):
+                return False
         previous = self.profile
         self.profile = profile
         self.department = department
         self.logo_path = logo_path(profile)
-        self.library = (rx.load_penal_code(profiles.PROFILE_DIR / profile.library)
-                        if profile.library else None) or rx.load_penal_code()
+        self.library = library
+        self.library_fallback = fallback
         if not hasattr(self, "preview"):
             self._show_form()
-            return
+            return True
         self._refresh_header()
         self.preview.logo_path = self.logo_path
         self.dept_combo.close()
@@ -2602,10 +2621,11 @@ class ReportApp:
             case.clear()
         elif previous.prefix != profile.prefix and number.startswith(previous.prefix + "-"):
             if messagebox.askyesno("更新案件编号", f"是否将编号前缀 {previous.prefix} 改为 {profile.prefix}？其余部分将保留。",
-                                   parent=self.root):
+                                   parent=parent):
                 case.set(profile.prefix + number[len(previous.prefix):])
         self.status_var.set(f"当前机构：{profile.short} · {department}")
         self.schedule_preview()
+        return True
 
     def _show_form(self):
         self._build()
@@ -2788,10 +2808,12 @@ class ReportApp:
         self.root.title(f"{title}  |  {english}")
         self.title_cn.configure(text=title)
         self.title_en.configure(text=english)
-        self.version_label.configure(text=f"{self.profile.short} · {APP_VERSION}")
+        warning = " · 专属库不可用，临时使用公共库" if self.library_fallback else ""
+        self.version_label.configure(text=f"{self.profile.short} · {APP_VERSION}{warning}")
         self.logo_image = None
-        if self.logo_path:
-            with Image.open(self.logo_path) as image:
+        badge_path = logo_path(self.profile, interface=True)
+        if badge_path:
+            with Image.open(badge_path) as image:
                 self.logo_image = ImageTk.PhotoImage(image.convert("RGBA").resize((46, 46), Image.LANCZOS))
         self.badge.configure(image=self.logo_image or "")
         self.badge.pack_configure(padx=(0, 12 if self.logo_image else 0))
@@ -3349,6 +3371,35 @@ class ReportApp:
                 pass
 
 
+def _smoke_test(app):
+    root = app.root
+    passed = False
+
+    def verify_form():
+        nonlocal passed
+        case = app.fields["case_no"]
+        case.set("DR-2026-0001")
+        passed = (case.widget.winfo_viewable() and app.collect()["case_no"] == "DR-2026-0001"
+                  and app.preview.winfo_viewable() and app.update_button.winfo_viewable()
+                  and app.update_button.instate(["!disabled"]) and bool(app.update_button.cget("command")))
+        root.quit()
+
+    def confirm_entry():
+        for child in root.winfo_children():
+            if isinstance(child, InstitutionEntry) and child.enter_button.winfo_viewable():
+                child.enter_button.invoke()
+                root.after(100, verify_form)
+                return
+        root.after(100, confirm_entry)
+
+    root.report_callback_exception = lambda *_: root.quit()
+    root.after(25000, root.quit)
+    root.after_idle(confirm_entry)
+    root.mainloop()
+    root.destroy()
+    return 0 if passed else 1
+
+
 def main():
     root = tk.Tk()
     root.withdraw()
@@ -3357,8 +3408,11 @@ def main():
     except tk.TclError:
         pass
     resolve_fonts(root)
-    ReportApp(root, animate_startup=True, check_updates_on_startup=True)
+    smoke_test = "--smoke-test" in sys.argv
+    app = ReportApp(root, animate_startup=True, check_updates_on_startup=not smoke_test)
     root.deiconify()
+    if smoke_test:
+        raise SystemExit(_smoke_test(app))
     root.mainloop()
 
 

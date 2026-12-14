@@ -7,9 +7,11 @@ import institution as profiles
 import report_export as rx
 
 
-def logo_path(profile):
+def logo_path(profile, *, interface=False):
     if profile.logo == "builtin":
         candidates = [rx.resource_path(f"assets/{name}") for name in ("seal.png", "lspd-brand.png")]
+        if interface:
+            candidates.insert(0, rx.resource_path("assets/seal_128.png"))
     elif profile.logo:
         candidates = [str(profiles.PROFILE_DIR / profile.logo)]
     else:
@@ -48,8 +50,8 @@ class InstitutionEntry(ttk.Frame):
         ttk.Button(actions, text="编辑机构 / Logo", command=lambda: self.edit(self.selected())).pack(side="left")
         if cancel:
             ttk.Button(actions, text="取消", command=cancel).pack(side="right")
-        ttk.Button(self, text="进入报告填写器 →", command=self.submit,
-                   style="Enter.TButton").pack(fill="x", pady=(18, 0))
+        self.enter_button = ttk.Button(self, text="进入报告填写器 →", command=self.submit, style="Enter.TButton")
+        self.enter_button.pack(fill="x", pady=(18, 0))
         self.select(current, department)
 
     def selected(self):
@@ -65,7 +67,7 @@ class InstitutionEntry(ttk.Frame):
         self.department.configure(values=profile.departments)
         self.department.set(department if department in profile.departments else profile.departments[0])
         self.english.configure(text=profile.name_en.upper())
-        path = logo_path(profile)
+        path = logo_path(profile, interface=True)
         if path:
             with Image.open(path) as image:
                 self.photo = ImageTk.PhotoImage(image.convert("RGBA").resize((84, 84), Image.LANCZOS))
@@ -137,9 +139,12 @@ class InstitutionEntry(ttk.Frame):
             names = tuple(dict.fromkeys(line.strip() for line in lines if line.strip()))
             try:
                 profile = profiles.Institution(**values, departments=names, **assets)
-                if not original and profile.short in self.profiles:
-                    raise ValueError("机构简称已存在，请更换简称或编辑已有机构。")
-                profiles.save_profile(profile)
+                profiles.save_profile(profile, original)
+            except profiles.ProfileConflict as error:
+                self.profiles = profiles.load_profiles()
+                self.select(self.profiles.get(profile.short, self.profiles[profiles.DEFAULT.short]), None)
+                messagebox.showerror("保存冲突", str(error), parent=dialog)
+                return
             except (OSError, ValueError) as error:
                 messagebox.showerror("无法保存机构", str(error), parent=dialog)
                 return

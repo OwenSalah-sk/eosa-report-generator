@@ -89,9 +89,31 @@ def _store(filename, content):
     return filename
 
 
-def save_profile(profile):
+class ProfileConflict(ValueError):
+    pass
+
+
+def save_profile(profile, original=None):
     content = json.dumps(asdict(profile), ensure_ascii=False, indent=2).encode()
-    _store(f"profile-{profile.short}.json", content)
+    PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    filename = f"profile-{profile.short}.json"
+    with (PROFILE_DIR / ".profiles.lock").open("a+b") as lock:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (BlockingIOError, PermissionError) as error:
+            raise ProfileConflict("其他窗口正在保存机构，请稍后重试。") from error
+        current = load_profiles().get(profile.short)
+        if original is None and (current is not None or (PROFILE_DIR / filename).exists()):
+            raise ProfileConflict("机构简称已存在，请更换简称或编辑已有机构。")
+        if original is not None and current != original:
+            raise ProfileConflict("此机构已在其他窗口更改。请关闭编辑窗口，重新打开最新配置后再修改。")
+        _store(filename, content)
 
 
 def import_logo(path):

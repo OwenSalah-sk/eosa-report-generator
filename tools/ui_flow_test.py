@@ -266,7 +266,12 @@ with tempfile.TemporaryDirectory() as folder, patch.object(profiles, "PROFILE_DI
     entry.agency.current(list(entry.profiles).index(custom.short))
     entry.refresh()
     entry.department.current(1)
-    with patch.object(app.messagebox, "askyesno", return_value=True):
+    with patch.object(app.messagebox, "askokcancel", return_value=False) as review:
+        entry.submit()
+        check("cancel cross-library review keeps original draft", review.called and entry.winfo_exists()
+              and ui.profile == profiles.DEFAULT and ui.collect()["suspects"] == data["suspects"])
+    with patch.object(app.messagebox, "askokcancel", return_value=True), \
+            patch.object(app.messagebox, "askyesno", return_value=True):
         entry.submit()
     root.update()
     switched = ui.collect()
@@ -279,9 +284,22 @@ with tempfile.TemporaryDirectory() as folder, patch.object(profiles, "PROFILE_DI
     check("isolated library for existing and new rows", all(row.charges.library[0]["code"] == "T01"
                                                            for row in ui.suspects.rows))
     check("custom filename", rx.default_filename(switched, "PDF") == "TEST CAD-2026-0001.pdf")
+    (Path(folder) / library).unlink()
+    with patch.object(app.messagebox, "askokcancel", return_value=False):
+        check("decline library fallback", not ui._apply_profile(custom, "第一处") and not ui.library_fallback
+              and ui.dept_var.get() == "第二处" and ui.library[0]["code"] == "T01")
+    with patch.object(app.messagebox, "askokcancel", return_value=True) as review:
+        ui._apply_profile(custom, "第二处")
+        check("explicit public fallback warning", review.call_count == 2 and ui.library_fallback
+              and "公共库" in ui.version_label.cget("text") and ui.library == rx.load_penal_code())
+        profiles.import_library([{"zh": "测试条款", "code": "T01"}])
+        ui._apply_profile(custom, "第二处")
+        check("restored library requires review", review.call_count == 3 and not ui.library_fallback
+              and ui.library[0]["code"] == "T01" and ui.collect()["suspects"] == switched["suspects"])
     for profile in (custom, profiles.SHERIFF):
         if profile != custom:
-            with patch.object(app.messagebox, "askyesno", return_value=False):
+            with patch.object(app.messagebox, "askokcancel", return_value=True), \
+                    patch.object(app.messagebox, "askyesno", return_value=False):
                 ui._apply_profile(profile, profile.departments[0])
             check("decline prefix change", ui.collect()["case_no"] == switched["case_no"])
             check("text-only header and shared library", not ui.logo_image and not ui.preview.logo_path
