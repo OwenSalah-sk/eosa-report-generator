@@ -5,13 +5,20 @@ import os
 import sys
 import tempfile
 import tkinter as tk
+from dataclasses import replace
 from datetime import date
+from pathlib import Path
+from unittest.mock import patch
+
+from docx import Document
+from PIL import Image
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import lapd_report_app as app  # noqa: E402
 import report_export as rx  # noqa: E402
+import institution as profiles
 
 ok = []
 bad = []
@@ -243,6 +250,117 @@ for fmt, (ext, _func) in rx.EXPORTERS.items():
     except Exception as exc:  # noqa: BLE001
         check(f"export {fmt}", False, repr(exc))
     print("   ", path)
+
+with tempfile.TemporaryDirectory() as folder, patch.object(profiles, "PROFILE_DIR", Path(folder)):
+    with patch.object(Path, "mkdir", side_effect=PermissionError), \
+            patch.object(app.messagebox, "showerror", side_effect=AssertionError):
+        ui._show_entry()
+        root.update()
+        entry = next(widget for widget in walk(root) if isinstance(widget, app.InstitutionEntry))
+        entry.submit()
+        check("read-only built-in selection needs no lock file", not entry.winfo_exists()
+              and ui.profile == profiles.DEFAULT and not list(Path(folder).iterdir()))
+    source = Path(folder) / "badge.jpg"
+    Image.new("RGB", (120, 60), "red").save(source)
+    logo, logo_bytes = profiles.prepare_logo(source)
+    source.unlink()
+    library, library_bytes = profiles.prepare_library([{"zh": "测试条款", "code": "T01"}])
+    custom = profiles.Institution("TEST", "测试局", "Test Bureau", "CAD",
+                                  ("第一处", "第二处"), logo, library)
+    profiles.save_profile(custom, pending={logo: logo_bytes, library: library_bytes})
+    check("profile survives reload", profiles.load_profiles()[custom.short] == custom)
+    ui._show_entry()
+    root.update()
+    entry = next(widget for widget in walk(root) if isinstance(widget, app.InstitutionEntry))
+    entry.agency.current(list(entry.profiles).index(custom.short))
+    entry.refresh()
+    entry.department.current(1)
+    updated = replace(custom, name_cn="更新后的测试局", departments=("新部门", "第二处"))
+    profiles.save_profile(updated, custom)
+    with patch.object(app.messagebox, "showwarning") as warning:
+        entry.submit()
+        check("stale entry reloads and requires confirmation", warning.called and entry.winfo_exists()
+              and entry.selected() == updated and entry.department.get() == "第二处"
+              and ui.profile == profiles.DEFAULT)
+    custom = updated
+    with patch.object(app.messagebox, "askokcancel", return_value=False) as review:
+        entry.submit()
+        check("cancel cross-library review keeps original draft", review.called and entry.winfo_exists()
+              and ui.profile == profiles.DEFAULT and ui.collect()["suspects"] == data["suspects"])
+    revised = replace(custom, name_cn="复核期间更新的机构", departments=("新部门", "第二处", "第三处"))
+
+    def change_during_review(*args, **kwargs):
+        profiles.save_profile(revised, custom)
+        return True
+
+    with patch.object(app.messagebox, "askokcancel", side_effect=change_during_review), \
+            patch.object(app.messagebox, "askyesno", return_value=True), \
+            patch.object(app.messagebox, "showwarning") as warning:
+        entry.submit()
+        check("profile changed during review requires reconfirmation", warning.called and entry.winfo_exists()
+              and entry.selected() == revised and entry.department.get() == "第二处"
+              and ui.profile == profiles.DEFAULT and ui.collect()["case_no"] == data["case_no"]
+              and ui.collect()["suspects"] == data["suspects"])
+    custom = revised
+
+    def remove_during_prefix_confirmation(*args, **kwargs):
+        (Path(folder) / library).unlink()
+        return True
+
+    with patch.object(app.messagebox, "askokcancel", return_value=True), \
+            patch.object(app.messagebox, "askyesno", side_effect=remove_during_prefix_confirmation), \
+            patch.object(app.messagebox, "showwarning") as warning:
+        entry.submit()
+        check("library changed during prefix confirmation keeps draft", warning.called and entry.winfo_exists()
+              and ui.profile == profiles.DEFAULT and ui.library == rx.load_penal_code()
+              and ui.collect()["case_no"] == data["case_no"] and ui.collect()["department"] == data["department"])
+    (Path(folder) / library).write_bytes(library_bytes)
+    with patch.object(app.messagebox, "askokcancel", return_value=True), \
+            patch.object(app.messagebox, "askyesno", return_value=True):
+        entry.submit()
+    root.update()
+    switched = ui.collect()
+    changed_fields = [key for key in ("narrative", "officers", "suspects", "incident_dt")
+                      if switched[key] != data[key]]
+    check("switch preserves draft", not changed_fields, ", ".join(changed_fields))
+    check("switch updates department and prefix", switched["department"] == "第二处" and
+          switched["case_no"] == "CAD-2026-0001" and ui.dept_combo.values == list(custom.departments))
+    check("custom logo in preview", ui.preview.logo_path == str(Path(folder) / logo))
+    ui.suspects.add_row(focus=False)
+    check("isolated library for existing and new rows", all(row.charges.library[0]["code"] == "T01"
+                                                           for row in ui.suspects.rows))
+    check("custom filename", rx.default_filename(switched, "PDF") == "TEST CAD-2026-0001.pdf")
+    (Path(folder) / library).unlink()
+    with patch.object(app.messagebox, "askokcancel", return_value=False):
+        check("decline library fallback", not ui._apply_profile(custom, "新部门") and not ui.library_fallback
+              and ui.dept_var.get() == "第二处" and ui.library[0]["code"] == "T01")
+    with patch.object(app.messagebox, "askokcancel", return_value=True) as review:
+        ui._apply_profile(custom, "第二处")
+        check("explicit public fallback warning", review.call_count == 2 and ui.library_fallback
+              and "公共库" in ui.version_label.cget("text") and ui.library == rx.load_penal_code())
+        (Path(folder) / library).write_bytes(library_bytes)
+        ui._apply_profile(custom, "第二处")
+        check("restored library requires review", review.call_count == 3 and not ui.library_fallback
+              and ui.library[0]["code"] == "T01" and ui.collect()["suspects"] == switched["suspects"])
+    for profile in (custom, profiles.SHERIFF):
+        if profile != custom:
+            with patch.object(app.messagebox, "askokcancel", return_value=True), \
+                    patch.object(app.messagebox, "askyesno", return_value=False):
+                ui._apply_profile(profile, profile.departments[0])
+            check("decline prefix change", ui.collect()["case_no"] == switched["case_no"])
+            check("text-only header and shared library", not ui.logo_image and not ui.preview.logo_path
+                  and ui.suspects.rows[0].charges.library == rx.load_penal_code())
+        current = ui.collect()
+        for fmt, (ext, _func) in rx.EXPORTERS.items():
+            output = Path(folder) / (profile.short + ext)
+            rx.export_report(fmt, str(output), current, ui.logo_path)
+            check(f"{profile.short} export {fmt}", output.stat().st_size > 0)
+        text = rx.build_text(current)
+        check("institution text and labels", profile.footer in text and profile.case_label in text
+              and profiles.DEFAULT.name_en.upper() not in text.upper())
+        doc = Document(Path(folder) / (profile.short + ".docx"))
+        check("institution DOCX metadata and badge", doc.core_properties.author == profile.name_en
+              and bool(doc.inline_shapes) == bool(profile.logo))
 
 print("\nOK", len(ok), "FAIL", len(bad))
 root.destroy()
