@@ -2605,7 +2605,7 @@ class ReportApp:
                 "更新案件编号", f"是否将编号前缀 {old_prefix} 改为 {profile.prefix}？其余部分将保留。", parent=parent)
 
         try:
-            with profiles.profile_lock():
+            with profiles.profile_lock(read_only=True):
                 if profiles.load_profiles().get(profile.short) != profile or department not in profile.departments:
                     raise profiles.ProfileConflict(f"{profile.short} 的配置在确认期间已更改。")
                 if library_path and rx.load_penal_code(library_path) != dedicated:

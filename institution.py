@@ -1,7 +1,7 @@
 import json
 import os
 import re
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 from io import BytesIO
@@ -106,23 +106,33 @@ class ProfileConflict(ValueError):
 
 
 @contextmanager
-def profile_lock():
-    PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-    with (PROFILE_DIR / ".profiles.lock").open("a+b") as lock:
+def profile_lock(*, read_only=False):
+    path = PROFILE_DIR / ".profiles.lock"
+    if read_only:
+        try:
+            handle = path.open("rb")
+        except FileNotFoundError:
+            yield
+            return
+    else:
+        PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+        handle = path.open("a+b")
+    with handle as lock:
         try:
             if os.name == "nt":
                 import msvcrt
                 lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBRLCK if read_only else msvcrt.LK_NBLCK, 1)
             else:
                 import fcntl
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                mode = fcntl.LOCK_SH if read_only else fcntl.LOCK_EX
+                fcntl.flock(lock, mode | fcntl.LOCK_NB)
         except (BlockingIOError, PermissionError) as error:
             raise ProfileConflict("其他窗口正在使用机构配置，请稍后重试。") from error
         yield
 
 
-def save_profile(profile, original=None, *, recover=None):
+def save_profile(profile, original=None, *, recover=None, pending=None):
     content = json.dumps(asdict(profile), ensure_ascii=False, indent=2).encode()
     filename = f"profile-{profile.short}.json"
     with profile_lock():
@@ -139,10 +149,27 @@ def save_profile(profile, original=None, *, recover=None):
             raise ProfileConflict("机构简称已存在，请更换简称或编辑已有机构。")
         elif original is not None and current != original:
             raise ProfileConflict("此机构已在其他窗口更改。请关闭编辑窗口，重新打开最新配置后再修改。")
-        _store(filename, content)
+        with ExitStack() as rollback:
+            for asset in (profile.logo, profile.library):
+                if not pending or asset not in pending:
+                    continue
+                payload = pending[asset]
+                if asset != sha256(payload).hexdigest() + Path(asset).suffix:
+                    raise ValueError("导入资源与文件名不匹配。")
+                target = PROFILE_DIR / asset
+                if target.exists():
+                    previous = target.read_bytes()
+                    if previous == payload:
+                        continue
+                    rollback.callback(_store, asset, previous)
+                else:
+                    rollback.callback(target.unlink, missing_ok=True)
+                _store(asset, payload)
+            _store(filename, content)
+            rollback.pop_all()
 
 
-def import_logo(path):
+def prepare_logo(path):
     with Image.open(path, formats=("JPEG", "PNG", "WEBP")) as image:
         if image.width * image.height > 25_000_000:
             raise ValueError("图片过大，请使用 2500 万像素以内的图片。")
@@ -150,7 +177,7 @@ def import_logo(path):
     buffer = BytesIO()
     logo.save(buffer, "PNG")
     content = buffer.getvalue()
-    return _store(sha256(content).hexdigest() + ".png", content)
+    return sha256(content).hexdigest() + ".png", content
 
 
 INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
@@ -163,10 +190,10 @@ def validate_charge(entry, index):
             raise ValueError(f"第 {index} 条法条的 {key} 字段含 DOCX 不支持的字符 U+{ord(match.group()):04X}，请修正后重新导入。")
 
 
-def import_library(entries):
+def prepare_library(entries):
     if not entries:
         raise ValueError("未找到有效法条，请检查 JSON 格式。")
     for index, entry in enumerate(entries, 1):
         validate_charge(entry, index)
     content = json.dumps(entries, ensure_ascii=False).encode()
-    return _store(sha256(content).hexdigest() + ".json", content)
+    return sha256(content).hexdigest() + ".json", content

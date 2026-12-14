@@ -37,12 +37,54 @@ class InstitutionTests(unittest.TestCase):
         with self.assertRaises(profiles.ProfileConflict):
             profiles.save_profile(profiles.DEFAULT, profiles.DEFAULT)
 
+    def test_read_only_selection_does_not_create_directory_or_lock(self):
+        for folder in (self.folder, self.folder / "missing"):
+            with patch.object(profiles, "PROFILE_DIR", folder), patch.object(Path, "mkdir", side_effect=PermissionError):
+                with profiles.profile_lock(read_only=True):
+                    self.assertEqual(profiles.load_profiles()["LSPD"], profiles.DEFAULT)
+                self.assertFalse((folder / ".profiles.lock").exists())
+                with self.assertRaises(PermissionError):
+                    profiles.save_profile(profiles.DEFAULT, profiles.DEFAULT)
+
+    def test_assets_are_committed_only_with_profile(self):
+        source = self.folder / "source.png"
+        Image.new("RGB", (16, 16)).save(source)
+        logo, image = profiles.prepare_logo(source)
+        library, entries = profiles.prepare_library([{"zh": "测试"}])
+        pending = {logo: image, library: entries}
+        profile = replace(profiles.DEFAULT, logo=logo, library=library)
+        self.assertEqual(list(self.folder.iterdir()), [source])
+        with self.assertRaises(profiles.ProfileConflict):
+            profiles.save_profile(profile, pending=pending)
+        self.assertFalse((self.folder / logo).exists())
+        self.assertFalse((self.folder / library).exists())
+
+        shared = replace(profiles.SHERIFF, logo=logo)
+        profiles.save_profile(shared, profiles.SHERIFF, pending=pending)
+        self.assertFalse((self.folder / library).exists())
+        store = profiles._store
+
+        def fail_profile(filename, content):
+            if filename.startswith("profile-"):
+                raise OSError("配置写入失败")
+            return store(filename, content)
+
+        with patch.object(profiles, "_store", side_effect=fail_profile), self.assertRaises(OSError):
+            profiles.save_profile(profile, profiles.DEFAULT, pending=pending)
+        self.assertEqual((self.folder / logo).read_bytes(), image)
+        self.assertFalse((self.folder / library).exists())
+        self.assertEqual(profiles.load_profiles()["LSPD"], profiles.DEFAULT)
+        profiles.save_profile(profile, profiles.DEFAULT, pending=pending)
+        self.assertEqual((self.folder / library).read_bytes(), entries)
+
     def test_interface_badge_does_not_override_report_or_upload(self):
         badge = self.folder / "seal_128.png"
         report = self.folder / "seal.png"
         for path in (badge, report):
             Image.new("RGB", (10, 10)).save(path)
-        custom = replace(profiles.DEFAULT, logo=profiles.import_logo(report))
+        logo, content = profiles.prepare_logo(report)
+        custom = replace(profiles.DEFAULT, logo=logo)
+        profiles.save_profile(custom, profiles.DEFAULT, pending={logo: content})
         with patch.object(rx, "resource_path", side_effect=lambda name: str(self.folder / Path(name).name)):
             self.assertEqual(logo_path(profiles.DEFAULT, interface=True), str(badge))
             self.assertEqual(logo_path(profiles.DEFAULT), str(report))
@@ -83,7 +125,7 @@ class InstitutionTests(unittest.TestCase):
         path.write_text('{"charges":[{"zh":"Test"}],"metadata":' + '[' * 10000 + ']' * 10000 + '}')
         self.assertEqual(rx.load_penal_code(path), [])
         with self.assertRaisesRegex(ValueError, "未找到有效法条"):
-            profiles.import_library(rx.load_penal_code(path, for_import=True))
+            profiles.prepare_library(rx.load_penal_code(path, for_import=True))
 
     def test_invalid_charge_fields_rejected_on_import_but_safe_in_existing_library(self):
         path = self.folder / "charges.json"
@@ -93,7 +135,7 @@ class InstitutionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, f"第 2 条.*{key}.*DOCX"):
                 rx.load_penal_code(path, for_import=True)
             with self.assertRaises(ValueError):
-                profiles.import_library(entries)
+                profiles.prepare_library(entries)
             self.assertEqual(rx.load_penal_code(path)[1][key], "Test�")
         self.assertEqual(list(self.folder.iterdir()), [path])
 

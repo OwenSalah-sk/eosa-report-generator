@@ -252,14 +252,22 @@ for fmt, (ext, _func) in rx.EXPORTERS.items():
     print("   ", path)
 
 with tempfile.TemporaryDirectory() as folder, patch.object(profiles, "PROFILE_DIR", Path(folder)):
+    with patch.object(Path, "mkdir", side_effect=PermissionError), \
+            patch.object(app.messagebox, "showerror", side_effect=AssertionError):
+        ui._show_entry()
+        root.update()
+        entry = next(widget for widget in walk(root) if isinstance(widget, app.InstitutionEntry))
+        entry.submit()
+        check("read-only built-in selection needs no lock file", not entry.winfo_exists()
+              and ui.profile == profiles.DEFAULT and not list(Path(folder).iterdir()))
     source = Path(folder) / "badge.jpg"
     Image.new("RGB", (120, 60), "red").save(source)
-    logo = profiles.import_logo(source)
+    logo, logo_bytes = profiles.prepare_logo(source)
     source.unlink()
-    library = profiles.import_library([{"zh": "测试条款", "code": "T01"}])
+    library, library_bytes = profiles.prepare_library([{"zh": "测试条款", "code": "T01"}])
     custom = profiles.Institution("TEST", "测试局", "Test Bureau", "CAD",
                                   ("第一处", "第二处"), logo, library)
-    profiles.save_profile(custom)
+    profiles.save_profile(custom, pending={logo: logo_bytes, library: library_bytes})
     check("profile survives reload", profiles.load_profiles()[custom.short] == custom)
     ui._show_entry()
     root.update()
@@ -306,7 +314,7 @@ with tempfile.TemporaryDirectory() as folder, patch.object(profiles, "PROFILE_DI
         check("library changed during prefix confirmation keeps draft", warning.called and entry.winfo_exists()
               and ui.profile == profiles.DEFAULT and ui.library == rx.load_penal_code()
               and ui.collect()["case_no"] == data["case_no"] and ui.collect()["department"] == data["department"])
-    profiles.import_library([{"zh": "测试条款", "code": "T01"}])
+    (Path(folder) / library).write_bytes(library_bytes)
     with patch.object(app.messagebox, "askokcancel", return_value=True), \
             patch.object(app.messagebox, "askyesno", return_value=True):
         entry.submit()
@@ -330,7 +338,7 @@ with tempfile.TemporaryDirectory() as folder, patch.object(profiles, "PROFILE_DI
         ui._apply_profile(custom, "第二处")
         check("explicit public fallback warning", review.call_count == 2 and ui.library_fallback
               and "公共库" in ui.version_label.cget("text") and ui.library == rx.load_penal_code())
-        profiles.import_library([{"zh": "测试条款", "code": "T01"}])
+        (Path(folder) / library).write_bytes(library_bytes)
         ui._apply_profile(custom, "第二处")
         check("restored library requires review", review.call_count == 3 and not ui.library_fallback
               and ui.library[0]["code"] == "T01" and ui.collect()["suspects"] == switched["suspects"])

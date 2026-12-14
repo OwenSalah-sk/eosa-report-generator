@@ -125,6 +125,7 @@ class InstitutionEntry(ttk.Frame):
         if original:
             departments.insert("1.0", "\n".join(original.departments))
         assets = {key: getattr(original, key, "") for key in ("logo", "library")}
+        pending = {}
 
         def asset_row(key, label, patterns, reset):
             row = ttk.Frame(form)
@@ -137,15 +138,19 @@ class InstitutionEntry(ttk.Frame):
                     return
                 try:
                     if key == "logo":
-                        assets[key] = profiles.import_logo(path)
+                        filename, content = profiles.prepare_logo(path)
                     else:
-                        assets[key] = profiles.import_library(rx.load_penal_code(path, for_import=True))
+                        filename, content = profiles.prepare_library(rx.load_penal_code(path, for_import=True))
                 except (OSError, ValueError, Image.DecompressionBombError) as error:
                     messagebox.showerror("导入失败", str(error), parent=dialog)
                     return
-                status.set("已导入")
+                pending.pop(assets[key], None)
+                assets[key] = filename
+                pending[filename] = content
+                status.set("待保存")
 
             def clear():
+                pending.pop(assets[key], None)
                 assets[key] = ""
                 status.set(reset)
 
@@ -169,7 +174,7 @@ class InstitutionEntry(ttk.Frame):
                         "备份并重建机构", f"{profile.short} 配置损坏。是否将原文件备份为 .bak，并使用当前填写的内容重建？\n"
                         f"备份目录：{profiles.PROFILE_DIR}", parent=dialog):
                     return
-                profiles.save_profile(profile, original, recover=damaged)
+                profiles.save_profile(profile, original, recover=damaged, pending=pending)
             except profiles.ProfileConflict as error:
                 self.damaged.clear()
                 self.profiles = profiles.load_profiles(damaged=self.damaged)
