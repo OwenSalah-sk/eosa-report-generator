@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import traceback
 import webbrowser
 from datetime import date, datetime, timedelta
@@ -52,6 +53,10 @@ FONT_CN = "方正小标宋简体"
 FONT_CN_FALLBACK = ("Microsoft YaHei UI", "微软雅黑", "SimSun")
 FONT_EN = "Times New Roman"
 
+# 屏幕正文用更清晰的非衬线中文字体，标题仍用小标宋保持公文体例
+UI_FONT = "Microsoft YaHei UI"
+UI_FONT_FALLBACK = ("微软雅黑", "SimHei", "SimSun")
+
 RADIUS = 8
 CARD_RADIUS = 12
 
@@ -62,11 +67,15 @@ FORM_WIDTH = 730
 
 def resolve_fonts(root):
     """按系统实际字体族选定中文字体，缺字体时回退。"""
-    global FONT_CN
+    global FONT_CN, UI_FONT
     try:
         families = set(tkfont.families(root))
     except tk.TclError:
         return
+    for name in ("Microsoft YaHei UI",) + UI_FONT_FALLBACK:
+        if name in families:
+            UI_FONT = name
+            break
     for name in (FONT_CN,) + FONT_CN_FALLBACK:
         if name in families:
             FONT_CN = name
@@ -260,7 +269,7 @@ class RoundInput(tk.Frame):
         self.canvas.pack(fill=tk.BOTH, expand=True)
         self.background = self.canvas.create_image(0, 0, anchor="nw")
 
-        entry_font = (FONT_CN, 11)
+        entry_font = (UI_FONT, 11)
         if kind == "entry":
             self.widget = tk.Entry(
                 self.canvas, font=entry_font, bg=CARD, fg=TEXT, bd=0,
@@ -405,11 +414,11 @@ class CheckField(tk.Frame):
         self.bg_image = self.canvas.create_image(0, 0, anchor="nw")
         self.box_image = self.canvas.create_image(14, 0, anchor="nw")
         self.label = self.canvas.create_text(46, 0, anchor="w", text=text,
-                                             font=(FONT_CN, 11), fill=MUTED)
+                                             font=(UI_FONT, 11), fill=MUTED)
         self.sub_label = None
         if sub:
             self.sub_label = self.canvas.create_text(46, 0, anchor="w", text=sub,
-                                                     font=(FONT_CN, 11), fill=MUTED)
+                                                     font=(UI_FONT, 11), fill=MUTED)
 
         self.canvas.bind("<Configure>", lambda _e: self._layout(force=True))
         self.canvas.bind("<Button-1>", self._toggle)
@@ -525,7 +534,7 @@ class RoundCombo(tk.Frame):
         self.background = self.canvas.create_image(0, 0, anchor="nw")
 
         self.text = tk.Label(self.canvas, text="", bg=CARD, fg=TEXT, anchor="w",
-                             font=(FONT_CN, 10), bd=0, cursor="hand2")
+                             font=(UI_FONT, 10), bd=0, cursor="hand2")
         self.window = self.canvas.create_window(14, 19, window=self.text, anchor="w", width=80)
         self.arrow = self.canvas.create_text(0, 0, text="▾", fill=NAVY,
                                              font=(FONT_EN, 9, "bold"))
@@ -688,7 +697,7 @@ class RoundCombo(tk.Frame):
                                        fill="#EDF1F6" if idx == self._active else CARD,
                                        outline="")
             label = card.create_text(14, top + self.ROW_H // 2, text=text, anchor="w",
-                                     font=(FONT_CN, 10),
+                                     font=(UI_FONT, 10),
                                      fill=NAVY if idx == self._active else TEXT)
             card.tag_raise(label)
             for tag in (hl, label):
@@ -941,7 +950,7 @@ class SearchCombo(tk.Frame):
         self.canvas.pack(fill=tk.BOTH, expand=True)
         self.background = self.canvas.create_image(0, 0, anchor="nw")
         self.text = self.canvas.create_text(16, 19, anchor="w", text="",
-                                            font=(FONT_CN, 11), fill=TEXT)
+                                            font=(UI_FONT, 11), fill=TEXT)
         self.arrow = self.canvas.create_text(0, 0, text="▾", fill=NAVY,
                                              font=(FONT_EN, 9, "bold"))
         self.canvas.bind("<Button-1>", lambda _e: self.open())
@@ -994,7 +1003,7 @@ class SearchCombo(tk.Frame):
 
         wrap = tk.Frame(body, bg="#F4F7FB", padx=8, pady=5)
         wrap.pack(fill=tk.X)
-        self.search = tk.Entry(wrap, font=(FONT_CN, 10), bd=0, relief=tk.FLAT, bg="#F4F7FB",
+        self.search = tk.Entry(wrap, font=(UI_FONT, 10), bd=0, relief=tk.FLAT, bg="#F4F7FB",
                                fg=MUTED, insertbackground=NAVY, highlightthickness=0)
         self.search.pack(fill=tk.X, ipady=4)
         self.search.insert(0, self.placeholder)
@@ -1046,7 +1055,7 @@ class SearchCombo(tk.Frame):
         for idx, value in enumerate(self._filtered):
             row = tk.Frame(self._home, bg=CARD, cursor="hand2")
             row.pack(fill=tk.X)
-            label = tk.Label(row, text=value, font=(FONT_CN, 10), bg=CARD, fg=TEXT,
+            label = tk.Label(row, text=value, font=(UI_FONT, 10), bg=CARD, fg=TEXT,
                              anchor="w", justify=tk.LEFT, padx=6, pady=6)
             label.pack(fill=tk.X)
             row.bind("<Button-1>", lambda _e, i=idx: self._pick(i))
@@ -1055,7 +1064,7 @@ class SearchCombo(tk.Frame):
             label.bind("<Enter>", lambda _e, i=idx: self._hover(i))
             self._rows.append(row)
         if not self._rows:
-            empty = tk.Label(self._home, text="没有匹配的部门", font=(FONT_CN, 10), bg=CARD,
+            empty = tk.Label(self._home, text="没有匹配的部门", font=(UI_FONT, 10), bg=CARD,
                              fg=MUTED, anchor="w", padx=4, pady=8)
             empty.pack(fill=tk.X)
         self._style_rows()
@@ -1178,24 +1187,24 @@ class CalendarPopup(tk.Toplevel):
 
         head = tk.Frame(body, bg=CARD, padx=8, pady=6)
         head.pack(fill=tk.X)
-        nav = dict(bg=CARD, fg=NAVY, font=(FONT_CN, 10, "bold"), bd=0, relief=tk.FLAT,
+        nav = dict(bg=CARD, fg=NAVY, font=(UI_FONT, 10, "bold"), bd=0, relief=tk.FLAT,
                    activebackground="#EDF1F6", cursor="hand2", padx=6)
         tk.Button(head, text="‹", command=lambda: self._shift(-1), **nav).pack(side=tk.LEFT)
         self.title_var = tk.StringVar()
         tk.Label(head, textvariable=self.title_var, bg=CARD, fg=NAVY,
-                 font=(FONT_CN, 10, "bold"), width=12).pack(side=tk.LEFT, expand=True)
+                 font=(UI_FONT, 10, "bold"), width=12).pack(side=tk.LEFT, expand=True)
         tk.Button(head, text="›", command=lambda: self._shift(1), **nav).pack(side=tk.RIGHT)
 
         grid = tk.Frame(body, bg=CARD, padx=8)
         grid.pack(pady=(0, 6))
         for col, name in enumerate(self.WEEK):
-            tk.Label(grid, text=name, bg=CARD, fg=MUTED, font=(FONT_CN, 9), width=3).grid(
+            tk.Label(grid, text=name, bg=CARD, fg=MUTED, font=(UI_FONT, 9), width=3).grid(
                 row=0, column=col, pady=(0, 2)
             )
         self.cells = []
         for row in range(6):
             for col in range(7):
-                lbl = tk.Label(grid, text="", bg=CARD, fg=TEXT, font=(FONT_CN, 10),
+                lbl = tk.Label(grid, text="", bg=CARD, fg=TEXT, font=(UI_FONT, 10),
                                width=3, pady=3, cursor="hand2")
                 lbl.grid(row=row + 1, column=col)
                 lbl.bind("<Button-1>", lambda _e, r=row, c=col: self._pick(r, c))
@@ -1206,7 +1215,7 @@ class CalendarPopup(tk.Toplevel):
         foot = tk.Frame(body, bg=CARD, padx=8)
         foot.pack(fill=tk.X, pady=(0, 8))
         today_btn = tk.Label(foot, text="今天", bg="#EDF1F6", fg=NAVY,
-                             font=(FONT_CN, 9, "bold"), padx=10, pady=3, cursor="hand2")
+                             font=(UI_FONT, 9, "bold"), padx=10, pady=3, cursor="hand2")
         today_btn.pack(side=tk.LEFT)
         today_btn.bind("<Button-1>", lambda _e: self._pick_today())
         today_btn.bind("<Enter>", lambda _e: today_btn.configure(bg="#DCE4EE"))
@@ -1356,7 +1365,7 @@ class DateField(tk.Frame):
         self.on_change = on_change
         self.with_time = with_time
 
-        tk.Label(self, text=label, font=(FONT_CN, 9), bg=bg, fg=INK, anchor="w").pack(fill=tk.X, pady=(0, 6))
+        tk.Label(self, text=label, font=(UI_FONT, 9), bg=bg, fg=INK, anchor="w").pack(fill=tk.X, pady=(0, 6))
 
         row = tk.Frame(self, bg=bg)
         row.pack(fill=tk.X)
@@ -1375,7 +1384,7 @@ class DateField(tk.Frame):
             self.time_input = RoundInput(row, hint="HH:MM", on_change=self._notify, width=86)
             self.time_input.pack(side=tk.LEFT, padx=(8, 0))
 
-        self.caption = tk.Label(self, text="MM/DD/YYYY   ——", font=(FONT_CN, 9), bg=bg, fg=MUTED, anchor="w")
+        self.caption = tk.Label(self, text="MM/DD/YYYY   ——", font=(UI_FONT, 9), bg=bg, fg=MUTED, anchor="w")
         self.caption.pack(fill=tk.X, pady=(4, 0))
         self.sync_caption()
 
@@ -1478,14 +1487,14 @@ class ChargeField(tk.Frame):
         self._active = 0
         self._focused = False
         self.border_color = BORDER
-        self._font = tkfont.Font(family=FONT_CN, size=10)
+        self._font = tkfont.Font(family=UI_FONT, size=10)
 
         self.canvas = tk.Canvas(self, bg=CARD, highlightthickness=0, bd=0, height=56, width=width)
         self.canvas.pack(fill=tk.BOTH, expand=True)
         self.background = self.canvas.create_image(0, 0, anchor="nw")
 
         self.entry = tk.Entry(
-            self.canvas, font=(FONT_CN, 10), bg=CARD, fg=TEXT, bd=0, relief=tk.FLAT,
+            self.canvas, font=(UI_FONT, 10), bg=CARD, fg=TEXT, bd=0, relief=tk.FLAT,
             highlightthickness=0, insertbackground=NAVY,
             selectbackground=NAVY_SOFT, selectforeground="#FFFFFF",
         )
@@ -1568,11 +1577,11 @@ class ChargeField(tk.Frame):
             self._items.append(self.canvas.create_image(x, y, anchor="nw", image=self._photos[-1]))
             self._items.append(self.canvas.create_text(
                 x + pad_l, y + chip_h // 2, text=text, anchor="w",
-                font=(FONT_CN, 10), fill=NAVY,
+                font=(UI_FONT, 10), fill=NAVY,
             ))
             close = self.canvas.create_text(
                 x + cw - 13, y + chip_h // 2, text="×",
-                font=(FONT_CN, 11, "bold"), fill=MUTED,
+                font=(UI_FONT, 11, "bold"), fill=MUTED,
             )
             self.canvas.tag_bind(close, "<Button-1>", lambda _e, i=idx: self.remove_at(i))
             self._items.append(close)
@@ -1756,8 +1765,8 @@ class ChargeField(tk.Frame):
     def _make_row(self):
         row = tk.Frame(self._home, bg=CARD, cursor="hand2")
         row.pack_propagate(False)
-        title = tk.Label(row, font=(FONT_CN, 11), bg=CARD, fg=TEXT, anchor="w", padx=12)
-        code = tk.Label(row, font=(FONT_CN, 9), bg=CARD, fg=MUTED, anchor="e", padx=12)
+        title = tk.Label(row, font=(UI_FONT, 11), bg=CARD, fg=TEXT, anchor="w", padx=12)
+        code = tk.Label(row, font=(UI_FONT, 9), bg=CARD, fg=MUTED, anchor="e", padx=12)
         code.pack(side=tk.RIGHT, fill=tk.Y)
         title.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         row._title, row._code, row._index = title, code, -1
@@ -1959,7 +1968,7 @@ class SuspectRow(tk.Frame):
         self.columnconfigure(1, weight=3)
         self.columnconfigure(4, weight=4)
 
-        self.index_label = tk.Label(self, textvariable=self.index_var, font=(FONT_CN, 10, "bold"),
+        self.index_label = tk.Label(self, textvariable=self.index_var, font=(UI_FONT, 10, "bold"),
                                     bg=CARD, fg=MUTED, width=3, anchor="w")
         self.index_label.grid(row=0, column=0, sticky="w", padx=(0, 6))
 
@@ -1987,7 +1996,7 @@ class SuspectRow(tk.Frame):
         self.charges.grid(row=0, column=4, sticky="ew", padx=(0, 8))
 
         self.remove_btn = tk.Button(
-            self, text="×", font=(FONT_CN, 11), bg=CARD, fg=MUTED, bd=0, relief=tk.FLAT,
+            self, text="×", font=(UI_FONT, 11), bg=CARD, fg=MUTED, bd=0, relief=tk.FLAT,
             activebackground="#FBEEEE", activeforeground="#B4543C", cursor="hand2",
             padx=6, command=lambda: on_remove(self),
         )
@@ -2068,11 +2077,11 @@ class SuspectsEditor(tk.Frame):
 
         bar = tk.Frame(self, bg=CARD)
         bar.pack(fill=tk.X, pady=(0, 8))
-        tk.Label(bar, text="可添加多名嫌疑人，右侧预览与导出文档同步", font=(FONT_CN, 9),
+        tk.Label(bar, text="可添加多名嫌疑人，右侧预览与导出文档同步", font=(UI_FONT, 9),
                  bg=CARD, fg=MUTED).pack(side=tk.LEFT)
 
         self.add_btn = tk.Button(
-            bar, text="＋ 添加嫌疑人", font=(FONT_CN, 10, "bold"), bg="#EDF1F6", fg=NAVY,
+            bar, text="＋ 添加嫌疑人", font=(UI_FONT, 10, "bold"), bg="#EDF1F6", fg=NAVY,
             bd=0, relief=tk.FLAT, activebackground="#DCE6F0", cursor="hand2",
             padx=12, pady=4, command=self.add_row,
         )
@@ -2155,7 +2164,7 @@ class PersonRow(tk.Frame):
         self.serial.grid(row=0, column=2, sticky="ew", padx=(0, 8))
 
         self.remove_btn = tk.Button(
-            self, text="×", font=(FONT_CN, 11), bg=CARD, fg=MUTED, bd=0, relief=tk.FLAT,
+            self, text="×", font=(UI_FONT, 11), bg=CARD, fg=MUTED, bd=0, relief=tk.FLAT,
             activebackground="#FBEEEE", activeforeground="#B4543C", cursor="hand2",
             padx=6, command=lambda: on_remove(self),
         )
@@ -2187,11 +2196,11 @@ class PersonEditor(tk.Frame):
 
         bar = tk.Frame(self, bg=CARD)
         bar.pack(fill=tk.X, pady=(0, 8))
-        tk.Label(bar, text="可添加多名涉案警员，右侧预览与导出同步", font=(FONT_CN, 9),
+        tk.Label(bar, text="可添加多名涉案警员，右侧预览与导出同步", font=(UI_FONT, 9),
                  bg=CARD, fg=MUTED).pack(side=tk.LEFT)
 
         tk.Button(
-            bar, text="＋ 添加警员", font=(FONT_CN, 10, "bold"), bg="#EDF1F6", fg=NAVY,
+            bar, text="＋ 添加警员", font=(UI_FONT, 10, "bold"), bg="#EDF1F6", fg=NAVY,
             bd=0, relief=tk.FLAT, activebackground="#DCE6F0", cursor="hand2",
             padx=12, pady=4, command=self.add_row,
         ).pack(side=tk.RIGHT)
@@ -2266,7 +2275,7 @@ class PartyRow(tk.Frame):
         self.sex.grid(row=0, column=2, sticky="ew", padx=(0, 8))
 
         self.remove_btn = tk.Button(
-            self, text="×", font=(FONT_CN, 11), bg=CARD, fg=MUTED, bd=0, relief=tk.FLAT,
+            self, text="×", font=(UI_FONT, 11), bg=CARD, fg=MUTED, bd=0, relief=tk.FLAT,
             activebackground="#FBEEEE", activeforeground="#B4543C", cursor="hand2",
             padx=6, command=lambda: on_remove(self),
         )
@@ -2298,11 +2307,11 @@ class PartyEditor(tk.Frame):
 
         bar = tk.Frame(self, bg=CARD)
         bar.pack(fill=tk.X, pady=(0, 8))
-        tk.Label(bar, text="可选择身份并添加多人，右侧预览与导出同步", font=(FONT_CN, 9),
+        tk.Label(bar, text="可选择身份并添加多人，右侧预览与导出同步", font=(UI_FONT, 9),
                  bg=CARD, fg=MUTED).pack(side=tk.LEFT)
 
         tk.Button(
-            bar, text="＋ 添加人员", font=(FONT_CN, 10, "bold"), bg="#EDF1F6", fg=NAVY,
+            bar, text="＋ 添加人员", font=(UI_FONT, 10, "bold"), bg="#EDF1F6", fg=NAVY,
             bd=0, relief=tk.FLAT, activebackground="#DCE6F0", cursor="hand2",
             padx=12, pady=4, command=self.add_row,
         ).pack(side=tk.RIGHT)
@@ -2352,6 +2361,11 @@ class PartyEditor(tk.Frame):
 # ---------------------------------------------------------------- 预览面板
 
 class PreviewPanel(tk.Frame):
+    MIN_ZOOM = 1.0
+    MAX_ZOOM = 2.4
+    MAX_RENDER_WIDTH = 2400
+    PAGE_TOP = 20
+
     def __init__(self, parent, get_data, logo_path):
         super().__init__(parent, bg=PREVIEW_BG)
         self.get_data = get_data
@@ -2359,12 +2373,22 @@ class PreviewPanel(tk.Frame):
         self._photo = None
         self._job = None
         self._last_width = 0
+        self._zoom = 1.0
+        self._zoom_anchor = None
+        self._render_failed = False
+        self._drag_origin = None
+        self._drag_active = False
+        self._last_press = 0.0
+        self._last_press_pos = None
+        self._page_x = 10
 
         bar = tk.Frame(self, bg=PREVIEW_BG, padx=18, pady=12)
         bar.pack(fill=tk.X)
         tk.Label(bar, text="实时预览", font=(FONT_CN, 13, "bold"), bg=PREVIEW_BG, fg=INK).pack(side=tk.LEFT)
         tk.Label(bar, text="LIVE PREVIEW", font=(FONT_EN, 9), bg=PREVIEW_BG, fg=MUTED).pack(side=tk.LEFT, padx=(10, 0))
-        tk.Label(bar, text="与 PDF / PNG 导出同版式", font=(FONT_CN, 9), bg=PREVIEW_BG, fg=MUTED).pack(side=tk.RIGHT)
+        self._hint = tk.Label(bar, text="与 PDF / PNG 导出同版式 · 滚轮缩放 · 按住左键拖拽",
+                              font=(UI_FONT, 9), bg=PREVIEW_BG, fg=MUTED)
+        self._hint.pack(side=tk.RIGHT)
 
         holder = tk.Frame(self, bg=PREVIEW_BG)
         holder.pack(fill=tk.BOTH, expand=True, padx=(18, 0), pady=(0, 16))
@@ -2379,15 +2403,128 @@ class PreviewPanel(tk.Frame):
 
         self.canvas.bind("<Configure>", self._on_resize)
         self.canvas.bind("<MouseWheel>", self._wheel)
+        self.canvas.bind("<Control-MouseWheel>", self._zoom_wheel)
+        self.canvas.bind("<Shift-MouseWheel>", self._pan)
+        self.canvas.bind("<ButtonPress-1>", self._drag_start)
+        self.canvas.bind("<B1-Motion>", self._drag_move)
+        self.canvas.bind("<ButtonRelease-1>", self._drag_end)
+        # 绑在顶层窗口：点过预览后焦点在根窗口，绑在 canvas 上收不到这个键
+        self.winfo_toplevel().bind("<Control-Key-0>", self._reset_shortcut, add="+")
+
+    def _reset_shortcut(self, _event=None):
+        self.reset_zoom()
 
     def scroll_by(self, step):
         self.canvas.yview_scroll(int(step), "units")
 
+    # -- 滚轮缩放、左键拖拽平移（看图工具的习惯操作）
     def _wheel(self, event):
         if self.winfo_toplevel().focus_displayof() is None:
             return "break"
-        self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+        return self._zoom_at(event, 0.1 if event.delta > 0 else -0.1)
+
+    def _zoom_wheel(self, event):
+        return self._zoom_at(event, 0.1 if event.delta > 0 else -0.1)
+
+    def _zoom_at(self, event, step):
+        # 先算限幅后的目标值：没真的变就别留锚点，否则下一次重绘会把视口拽回旧位置
+        target = max(self.MIN_ZOOM, min(self.MAX_ZOOM, round(self._zoom + step, 2)))
+        if abs(target - self._zoom) < 0.01:
+            return "break"
+        # 记住光标下的页面位置，重绘后还落回同一处，缩放不会乱跳
+        self._zoom_anchor = (event.x, event.y, self._point_fraction(event.x, event.y))
+        return self._set_zoom(target)
+
+    def _point_fraction(self, x, y):
+        w = self._photo.width() if self._photo is not None else 1
+        h = self._photo.height() if self._photo is not None else 1
+        cx = self.canvas.canvasx(x) - self._page_x
+        cy = self.canvas.canvasy(y) - self.PAGE_TOP
+        return (min(1.0, max(0.0, cx / max(1, w))), min(1.0, max(0.0, cy / max(1, h))))
+
+    def _pan(self, event):
+        """Shift+滚轮左右平移（拖拽之外的备选）。"""
+        self._flush_render()
+        self.canvas.xview_scroll(int(-1 * (event.delta / 120)), "units")
         return "break"
+
+    def _flush_render(self):
+        """有待处理的缩放重绘就先立刻画完，否则它稍后按旧锚点把紧跟其后的平移拉回去。"""
+        if self._job is None:
+            return
+        try:
+            self.after_cancel(self._job)
+        except tk.TclError:
+            pass
+        self.render()
+
+    def _update_hint(self, failed=False):
+        if failed:
+            text = "预览刷新失败（当前显示旧画面）"
+        elif self._zoom <= self.MIN_ZOOM:
+            text = "与 PDF / PNG 导出同版式 · 滚轮缩放 · 按住左键拖拽"
+        else:
+            text = "与 PDF / PNG 导出同版式 · 滚轮缩放 · 拖拽平移 · {}%".format(
+                int(round(self._zoom * 100))
+            )
+        self._hint.configure(text=text)
+
+    # 单击本身什么都不做，等指针挪出阈值才开始拖，免得抢掉“点空白处收面板”的默认行为
+    def _drag_start(self, event):
+        now = time.monotonic()
+        px, py = self._last_press_pos if self._last_press_pos else (None, None)
+        near = px is not None and abs(event.x - px) <= 6 and abs(event.y - py) <= 6
+        if near and now - self._last_press < 0.35:
+            # 双击复位；照旧让事件继续冒泡，点空白处收起面板的逻辑不受影响
+            self._last_press = 0.0
+            self._last_press_pos = None
+            self._drag_origin = None
+            self._drag_active = False
+            self.reset_zoom()
+            return
+        self._last_press = now
+        self._last_press_pos = (event.x, event.y)
+        self._drag_origin = (event.x, event.y)
+        self._drag_active = False
+
+    def _drag_move(self, event):
+        if self._drag_origin is None:
+            return "break"
+        ox, oy = self._drag_origin
+        if not self._drag_active:
+            if abs(event.x - ox) < 4 and abs(event.y - oy) < 4:
+                return "break"
+            self._flush_render()
+            self._drag_active = True
+            try:
+                self.canvas.configure(cursor="fleur")
+            except tk.TclError:
+                self.canvas.configure(cursor="hand2")
+            self.canvas.scan_mark(ox, oy)
+        self.canvas.scan_dragto(event.x, event.y, gain=1)
+        return "break"
+
+    def _drag_end(self, _event):
+        if self._drag_active:
+            self.canvas.configure(cursor="")
+            # 真拖过就不算双击的第一下，避免连续拖拽被误判成复位
+            self._last_press = 0.0
+            self._last_press_pos = None
+        self._drag_active = False
+        self._drag_origin = None
+        return "break"
+
+    def _set_zoom(self, value):
+        value = max(self.MIN_ZOOM, min(self.MAX_ZOOM, round(float(value), 2)))
+        if abs(value - self._zoom) < 0.01 and not self._render_failed:
+            return "break"
+        self._zoom = value
+        self.schedule(40)
+        return "break"
+
+    def reset_zoom(self):
+        self._zoom_anchor = None
+        return self._set_zoom(self.MIN_ZOOM)
 
     def _on_resize(self, event):
         if abs(event.width - self._last_width) < 12:
@@ -2405,24 +2542,40 @@ class PreviewPanel(tk.Frame):
 
     def render(self):
         self._job = None
-        width = self.canvas.winfo_width() - 40
-        if width < 320:
+        fit = self.canvas.winfo_width() - 40
+        if fit < 320:
             return
+        width = min(self.MAX_RENDER_WIDTH, int(fit * self._zoom))
         data = self.get_data()
         try:
-            img = rx.preview_image(data, self.logo_path, min(width, 1000))
+            img = rx.preview_image(data, self.logo_path, width)
         except Exception:
             traceback.print_exc()
+            self._render_failed = True
+            self._update_hint(failed=True)
             return
+        self._render_failed = False
+        self._update_hint(failed=False)
         self._photo = ImageTk.PhotoImage(img)
         canvas = self.canvas
         canvas.delete("all")
         total_w = canvas.winfo_width()
+        top = self.PAGE_TOP
         x = max(10, (total_w - img.width) // 2)
-        canvas.create_rectangle(x + 6, 26, x + img.width + 6, 26 + img.height + 6,
+        self._page_x = x
+        canvas.create_rectangle(x + 6, top + 6, x + img.width + 6, top + img.height + 6,
                                 fill="#D3DAE3", outline="")
-        canvas.create_image(x, 20, anchor="nw", image=self._photo)
-        canvas.configure(scrollregion=(0, 0, total_w, img.height + 46))
+        canvas.create_image(x, top, anchor="nw", image=self._photo)
+        # 放大后页面比画布宽，滚动区跟着放宽，拖拽才拖得动
+        region_w = max(total_w, img.width + 30)
+        region_h = img.height + top + 26
+        canvas.configure(scrollregion=(0, 0, region_w, region_h))
+        # 缩放前光标下的那一点，重绘后仍留在光标下
+        if self._zoom_anchor is not None:
+            ax, ay, (fx, fy) = self._zoom_anchor
+            self._zoom_anchor = None
+            canvas.xview_moveto(max(0.0, min(1.0, (x + fx * img.width - ax) / region_w)))
+            canvas.yview_moveto(max(0.0, min(1.0, (top + fy * img.height - ay) / region_h)))
 
 
 # ---------------------------------------------------------------- 开场动画
@@ -2514,7 +2667,7 @@ def play_opening_animation(root, on_complete):
         cover.bind("<Destroy>", cleanup)
         content = tk.Frame(cover, bg=BG)
         content.place(relx=0.5, rely=0.5, anchor="center")
-        animation = tk.Label(content, text="正在加载开屏动画…", font=(FONT_CN, 10),
+        animation = tk.Label(content, text="正在加载开屏动画…", font=(UI_FONT, 10),
                              bg=BG, fg=MUTED, borderwidth=0)
         animation.pack()
         tk.Label(content, text=APP_NAME, font=(FONT_CN, 19, "bold"), bg=BG, fg=NAVY).pack(pady=(10, 4))
@@ -2755,7 +2908,7 @@ class ReportApp:
         style.map("Enter.TButton", background=[("active", INK)])
         style.configure(
             "Update.TButton",
-            font=(FONT_CN, 10), padding=(14, 5), width=-12,
+            font=(UI_FONT, 10), padding=(14, 5), width=-12,
             foreground=TEXT, background=CARD, bordercolor=BORDER,
             lightcolor=BORDER, darkcolor=BORDER, borderwidth=1,
             relief=tk.SOLID, focuscolor=NAVY,
@@ -2800,7 +2953,7 @@ class ReportApp:
         self.version_label = tk.Label(right, font=(FONT_EN, 10), bg=CARD, fg=NAVY)
         self.version_label.pack(anchor="e")
         self._refresh_header()
-        tk.Label(right, text="PDF / PNG / TXT / DOCX", font=(FONT_CN, 9), bg=CARD, fg=MUTED).pack(anchor="e", pady=(2, 0))
+        tk.Label(right, text="PDF / PNG / TXT / DOCX", font=(UI_FONT, 9), bg=CARD, fg=MUTED).pack(anchor="e", pady=(2, 0))
         tk.Label(right, text="OwenSalah-sk / OwenTydon", font=(FONT_EN, 8), bg=CARD, fg=MUTED).pack(anchor="e", pady=(3, 0))
 
         self.update_button = ttk.Button(
@@ -3015,7 +3168,7 @@ class ReportApp:
         holder.grid(row=row, column=col, columnspan=span, sticky="ew", padx=(0, pad_right), pady=(0, 18))
         if label:
             options = {"textvariable": label} if isinstance(label, tk.StringVar) else {"text": label}
-            tk.Label(holder, **options, font=(FONT_CN, 9), bg=CARD, fg=INK,
+            tk.Label(holder, **options, font=(UI_FONT, 9), bg=CARD, fg=INK,
                      anchor="w").pack(fill=tk.X, pady=(0, 6))
         return holder
 
@@ -3035,7 +3188,7 @@ class ReportApp:
     def _text(self, body, row, label, key, lines):
         holder = tk.Frame(body, bg=CARD)
         holder.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 18))
-        tk.Label(holder, text=label, font=(FONT_CN, 9), bg=CARD, fg=INK, anchor="w").pack(fill=tk.X, pady=(0, 6))
+        tk.Label(holder, text=label, font=(UI_FONT, 9), bg=CARD, fg=INK, anchor="w").pack(fill=tk.X, pady=(0, 6))
         widget = RoundInput(holder, kind="text", lines=lines, on_change=self.schedule_preview)
         widget.pack(fill=tk.X)
         self.fields[key] = widget
@@ -3061,7 +3214,7 @@ class ReportApp:
 
         holder = tk.Frame(body, bg=CARD)
         holder.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 18))
-        tk.Label(holder, text="所属部门 Department", font=(FONT_CN, 9), bg=CARD, fg=INK, anchor="w").pack(fill=tk.X, pady=(0, 6))
+        tk.Label(holder, text="所属部门 Department", font=(UI_FONT, 9), bg=CARD, fg=INK, anchor="w").pack(fill=tk.X, pady=(0, 6))
         self.dept_var = tk.StringVar(value=self.department)
         self.dept_combo = SearchCombo(holder, self.profile.departments, self.dept_var, on_change=self.schedule_preview,
                                       placeholder="搜索所属部门")
@@ -3069,7 +3222,7 @@ class ReportApp:
 
         people = tk.Frame(body, bg=CARD)
         people.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(2, 0))
-        tk.Label(people, text="涉案警员 Officers", font=(FONT_CN, 9), bg=CARD, fg=INK,
+        tk.Label(people, text="涉案警员 Officers", font=(UI_FONT, 9), bg=CARD, fg=INK,
                  anchor="w").pack(fill=tk.X, pady=(0, 6))
         self.officers = PersonEditor(people, self.schedule_preview)
         self.officers.pack(fill=tk.X)
@@ -3111,7 +3264,7 @@ class ReportApp:
             variable=self.badge_wm_var, on_change=self.schedule_preview)
         self.badge_wm.pack(fill=tk.X)
         tk.Label(body, text="文字水印斜向平铺 15%；图片水印为居中徽章 20%。两项同步作用于预览与导出。",
-                 font=(FONT_CN, 9), bg=CARD, fg=MUTED, anchor="w", justify="left",
+                 font=(UI_FONT, 9), bg=CARD, fg=MUTED, anchor="w", justify="left",
                  wraplength=600).grid(row=1, column=0, columnspan=2, sticky="ew")
 
         today = date.today()
@@ -3129,14 +3282,14 @@ class ReportApp:
 
         left = tk.Frame(inner, bg=CARD)
         left.pack(side=tk.LEFT)
-        tk.Label(left, text="导出格式", font=(FONT_CN, 10), bg=CARD, fg=MUTED).pack(side=tk.LEFT, padx=(0, 10))
+        tk.Label(left, text="导出格式", font=(UI_FONT, 10), bg=CARD, fg=MUTED).pack(side=tk.LEFT, padx=(0, 10))
 
         self.fmt_var = tk.StringVar(value="PDF")
         self.fmt_buttons = []
         for fmt in ("PDF", "PNG", "TXT", "DOCX"):
             btn = tk.Radiobutton(
                 left, text=fmt, value=fmt, variable=self.fmt_var, indicatoron=0,
-                font=(FONT_CN, 10, "bold"), bd=0, relief=tk.FLAT, highlightthickness=1,
+                font=(UI_FONT, 10, "bold"), bd=0, relief=tk.FLAT, highlightthickness=1,
                 cursor="hand2", padx=12, pady=5, command=self._sync_format_styles,
             )
             btn.pack(side=tk.LEFT, padx=(0, 6))
@@ -3148,7 +3301,7 @@ class ReportApp:
         right.pack(side=tk.RIGHT)
 
         self.export_btn = tk.Button(
-            right, text="导出报告", font=(FONT_CN, 11, "bold"), bg=NAVY, fg="#FFFFFF",
+            right, text="导出报告", font=(UI_FONT, 11, "bold"), bg=NAVY, fg="#FFFFFF",
             activebackground=NAVY_SOFT, activeforeground="#FFFFFF", relief=tk.FLAT, bd=0,
             padx=22, pady=7, cursor="hand2", command=self.export_report, width=8,
             disabledforeground="#FFFFFF",
@@ -3161,14 +3314,14 @@ class ReportApp:
 
         for text, cmd in (("清空", self.clear_form), ("示例", self.fill_sample)):
             btn = tk.Button(
-                right, text=text, font=(FONT_CN, 10), bg=CARD, fg=TEXT, activebackground=BG,
+                right, text=text, font=(UI_FONT, 10), bg=CARD, fg=TEXT, activebackground=BG,
                 relief=tk.FLAT, bd=0, highlightthickness=1, highlightbackground=BORDER,
                 padx=14, pady=5, cursor="hand2", command=cmd,
             )
             btn.pack(side=tk.RIGHT, padx=(0, 10))
 
         self.status_var = tk.StringVar(value="左侧填写，右侧实时预览；Ctrl+S 可直接导出。")
-        tk.Label(footer, textvariable=self.status_var, font=(FONT_CN, 9), bg=CARD, fg=MUTED,
+        tk.Label(footer, textvariable=self.status_var, font=(UI_FONT, 9), bg=CARD, fg=MUTED,
                  anchor="w", padx=20).pack(fill=tk.X, pady=(0, 6))
 
     # ------------------------------------------------------------ 样式联动
