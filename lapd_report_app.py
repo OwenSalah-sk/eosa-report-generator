@@ -44,7 +44,7 @@ from report_export import resource_path
 
 APP_NAME = f"{profiles.DEFAULT.name_cn}报告填写器"
 APP_NAME_EN = f"{profiles.DEFAULT.name_en.upper()} · REPORT GENERATOR"
-APP_VERSION = "v0.1.4"
+APP_VERSION = "v0.2.0"
 
 NAVY = "#0A2A43"
 NAVY_SOFT = "#17456A"
