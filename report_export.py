@@ -16,7 +16,7 @@ import sys
 from datetime import datetime
 from xml.sax.saxutils import escape
 
-from institution import DEFAULT, DEPARTMENT_PAIRS, INVALID_XML, validate_charge
+from institution import DEFAULT, DEPARTMENT_PAIRS, INVALID_XML, POLICE_PALETTE, validate_charge
 
 # ---------------------------------------------------------------- 法条库
 
@@ -196,9 +196,6 @@ TEXT_BLOCKS = [
     ("DISPOSITION / FOLLOW-UP ACTION", "disposition"),
 ]
 
-NAVY = "#0A2A43"
-GOLD = "#B08D3F"
-LIGHT = "#EDF1F6"
 BORDER = "#C9D2DC"
 MUTED = "#5B6B7C"
 INK = "#10243B"
@@ -475,13 +472,14 @@ def export_pdf(path: str, data: dict, logo_path: str = None) -> str:
     fonts = _pdf_fonts()
     profile = data.get("institution", DEFAULT)
     logo_path = _pick_logo(logo_path, 400)
-    navy = colors.HexColor(NAVY)
-    gold = colors.HexColor(GOLD)
-    light = colors.HexColor(LIGHT)
+    palette = profile.palette
+    navy = colors.HexColor(palette.primary)
+    gold = colors.HexColor(palette.accent)
+    header_text = "#C9D6E4" if palette is POLICE_PALETTE else palette.selection
     border = colors.HexColor(BORDER)
     muted = colors.HexColor(MUTED)
     ink = colors.HexColor(INK)
-    light_soft = colors.Color(237 / 255, 241 / 255, 246 / 255, alpha=0.72)
+    light_soft = colors.Color(*colors.HexColor(palette.tint).rgb(), alpha=0.72)
 
     page_w, page_h = A4
     margin_x, margin_y = 18 * mm, 16 * mm
@@ -514,7 +512,7 @@ def export_pdf(path: str, data: dict, logo_path: str = None) -> str:
     def head_para(text):
         """深蓝条上的中英双语标题。"""
         zh = zh_of(text)
-        body = f'{esc(zh)}<font size="6.2" color="#C9D6E4">  {esc(text)}</font>' if zh else esc(text)
+        body = f'{esc(zh)}<font size="6.2" color="{header_text}">  {esc(text)}</font>' if zh else esc(text)
         return Paragraph(body, st_head)
 
     story = []
@@ -581,7 +579,9 @@ def export_pdf(path: str, data: dict, logo_path: str = None) -> str:
 
     # 部门条
     dept_bar = Table(
-        [[Paragraph(f'{esc(zh_of("DEPARTMENT / COMMAND"))}<font size="6.4" color="#C9D6E4">  DEPARTMENT / COMMAND</font>&nbsp;&nbsp;&nbsp;{esc(_department(data))}', st_dept)]],
+        [[Paragraph(f'{esc(zh_of("DEPARTMENT / COMMAND"))}'
+                    f'<font size="6.4" color="{header_text}">  DEPARTMENT / COMMAND</font>'
+                    f'&nbsp;&nbsp;&nbsp;{esc(_department(data))}', st_dept)]],
         colWidths=[content_w],
     )
     dept_bar.setStyle(
@@ -967,7 +967,7 @@ def _text_watermark_layer(size_wh, text, alpha=0.18, angle=30, font_size=34):
 
 def _build_page_image(data: dict, logo_path: str = None):
     """渲染整页报告为 PIL 图像（200dpi，宽 1654），预览与 PNG 导出共用。"""
-    from PIL import Image, ImageDraw
+    from PIL import Image, ImageColor, ImageDraw
 
     profile = data.get("institution", DEFAULT)
     logo_path = _pick_logo(logo_path, 400)
@@ -976,9 +976,11 @@ def _build_page_image(data: dict, logo_path: str = None):
     M = 96
     CW = W - 2 * M
 
-    navy = (10, 42, 67)
-    gold = (176, 141, 63)
-    light = (237, 241, 246)
+    palette = profile.palette
+    navy = ImageColor.getrgb(palette.primary)
+    gold = ImageColor.getrgb(palette.accent)
+    light = ImageColor.getrgb(palette.tint)
+    header_text = ImageColor.getrgb("#C9D6E4" if palette is POLICE_PALETTE else palette.selection)
     border = (201, 210, 220)
     muted = (91, 107, 124)
     ink = (16, 36, 59)
@@ -1060,7 +1062,7 @@ def _build_page_image(data: dict, logo_path: str = None):
             draw.rectangle([M, y, W - M, y + bar_h], fill=navy)
             draw.text((M + 18, y + 14), zh_of("DEPARTMENT / COMMAND"), font=f_dept, fill=white)
             en_x = M + 18 + f_dept.getlength(zh_of("DEPARTMENT / COMMAND")) + 14
-            draw.text((en_x, y + 22), "DEPARTMENT / COMMAND", font=f_bar_en, fill=(201, 214, 228))
+            draw.text((en_x, y + 22), "DEPARTMENT / COMMAND", font=f_bar_en, fill=header_text)
             dept_x = en_x + f_bar_en.getlength("DEPARTMENT / COMMAND") + 24
             draw.text((dept_x, y + 15), _department(data), font=f_dept, fill=white)
         y += bar_h + 26
@@ -1102,7 +1104,7 @@ def _build_page_image(data: dict, logo_path: str = None):
             draw.rectangle([M, y, W - M, y + head_h], fill=navy)
             draw.text((M + 18, y + 7), zh_of(SUSPECT_TITLE), font=f_head, fill=white)
             en_x = M + 18 + f_head.getlength(zh_of(SUSPECT_TITLE)) + 12
-            draw.text((en_x, y + 14), SUSPECT_TITLE, font=f_head_en, fill=(201, 214, 228))
+            draw.text((en_x, y + 14), SUSPECT_TITLE, font=f_head_en, fill=header_text)
         y += head_h
 
         col_no, col_name, col_sex, col_dob = 70, 392, 112, 218
@@ -1180,7 +1182,7 @@ def _build_page_image(data: dict, logo_path: str = None):
                 draw.rectangle([M, y, W - M, y + head_h], fill=navy)
                 draw.text((M + 18, y + 7), zh_of(title), font=f_head, fill=white)
                 en_x = M + 18 + f_head.getlength(zh_of(title)) + 12
-                draw.text((en_x, y + 14), title, font=f_head_en, fill=(201, 214, 228))
+                draw.text((en_x, y + 14), title, font=f_head_en, fill=header_text)
                 draw.rectangle([M, y + head_h, W - M, y + head_h + body_h], fill=None, outline=border, width=2)
                 for i, ln in enumerate(body_lines):
                     draw.text((M + 20, y + head_h + 18 + i * 32), ln, font=f_body, fill=ink)
@@ -1337,6 +1339,9 @@ def export_docx(path: str, data: dict, logo_path: str = None) -> str:
 
     doc = Document()
     profile = data.get("institution", DEFAULT)
+    palette = profile.palette
+    label_fill = "#F1F5FA" if palette is POLICE_PALETTE else palette.tint
+    header_text = "#C9D6E4" if palette is POLICE_PALETTE else palette.selection
     logo_path = _pick_logo(logo_path, 400)
     section = doc.sections[0]
     section.page_width = Cm(21)
@@ -1496,14 +1501,14 @@ def export_docx(path: str, data: dict, logo_path: str = None) -> str:
     title_cell.text = ""
     p = title_cell.paragraphs[0]
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    style_run(p.add_run(profile.name_en.upper()), 14, True, NAVY, "Arial")
+    style_run(p.add_run(profile.name_en.upper()), 14, True, palette.primary, "Arial")
     p = title_cell.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     p.paragraph_format.space_before = Pt(3)
     style_run(p.add_run(SUBTITLE), 9, True, MUTED, "Arial")
     p = title_cell.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    style_run(p.add_run(KICKER), 6.5, False, GOLD, "Arial")
+    style_run(p.add_run(KICKER), 6.5, False, palette.accent, "Arial")
 
     dr_cell = header.rows[0].cells[2]
     dr_cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
@@ -1517,7 +1522,7 @@ def export_docx(path: str, data: dict, logo_path: str = None) -> str:
     dr_box = dr_cell.add_table(rows=1, cols=1)
     fix_layout(dr_box, (dr_w,))
     box_cell = dr_box.rows[0].cells[0]
-    shade(box_cell, "#F1F5FA")
+    shade(box_cell, label_fill)
     cell_borders(box_cell)
     box_cell.text = ""
     p = box_cell.paragraphs[0]
@@ -1532,7 +1537,7 @@ def export_docx(path: str, data: dict, logo_path: str = None) -> str:
     style_run(p.add_run(profile.case_label), 6.5, True, MUTED, "Arial")
     p = box_cell.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    style_run(p.add_run(_value(data, "case_no")), 10, True, NAVY, "Arial")
+    style_run(p.add_run(_value(data, "case_no")), 10, True, palette.primary, "Arial")
 
     # 分隔线
     rule = doc.add_paragraph()
@@ -1544,7 +1549,7 @@ def export_docx(path: str, data: dict, logo_path: str = None) -> str:
     bottom.set(qn("w:val"), "single")
     bottom.set(qn("w:sz"), "18")
     bottom.set(qn("w:space"), "1")
-    bottom.set(qn("w:color"), NAVY.lstrip("#"))
+    bottom.set(qn("w:color"), palette.primary.lstrip("#"))
     p_bdr.append(bottom)
     p_pr.append(p_bdr)
 
@@ -1552,11 +1557,11 @@ def export_docx(path: str, data: dict, logo_path: str = None) -> str:
     dept_table = doc.add_table(rows=1, cols=1)
     fix_layout(dept_table, (content_w,))
     dept_cell = dept_table.rows[0].cells[0]
-    shade(dept_cell, NAVY)
+    shade(dept_cell, palette.primary)
     dept_cell.text = ""
     p = dept_cell.paragraphs[0]
     style_run(p.add_run(zh_of("DEPARTMENT / COMMAND") + "   "), 9, True, WHITE, "Arial")
-    style_run(p.add_run("DEPARTMENT / COMMAND   "), 7, True, "#C9D6E4", "Arial")
+    style_run(p.add_run("DEPARTMENT / COMMAND   "), 7, True, header_text, "Arial")
     style_run(p.add_run(_department(data)), 10, True, WHITE, "Arial")
 
     spacer = doc.add_paragraph()
@@ -1572,8 +1577,8 @@ def export_docx(path: str, data: dict, logo_path: str = None) -> str:
         cells = field_table.rows[row].cells
         for cell in cells:
             cell_borders(cell)
-        shade(cells[0], "#F1F5FA")
-        shade(cells[2], "#F1F5FA")
+        shade(cells[0], label_fill)
+        shade(cells[2], label_fill)
         write_bi_cell(cells[0], left_label, field=left_key)
         write_cell(cells[1], _value(data, left_key), 9.5)
         write_bi_cell(cells[2], right_label)
@@ -1590,16 +1595,16 @@ def export_docx(path: str, data: dict, logo_path: str = None) -> str:
     suspect_head = doc.add_table(rows=1, cols=1)
     fix_layout(suspect_head, (content_w,))
     head_cell = suspect_head.rows[0].cells[0]
-    shade(head_cell, NAVY)
+    shade(head_cell, palette.primary)
     cell_borders(head_cell)
-    write_bi_cell(head_cell, SUSPECT_TITLE, 7.5, 6, WHITE, "#C9D6E4")
+    write_bi_cell(head_cell, SUSPECT_TITLE, 7.5, 6, WHITE, header_text)
 
     suspect_table = doc.add_table(rows=1 + max(1, len(suspects)), cols=5)
     fix_layout(suspect_table, (1.2, 4.9, 1.6, 2.4, content_w - 10.1))
     for idx, text in enumerate(("NO.", "NAME", "SEX", "DOB", "CHARGES / STATUS")):
         cell = suspect_table.rows[0].cells[idx]
         cell_borders(cell)
-        shade(cell, "#F1F5FA")
+        shade(cell, label_fill)
         write_bi_cell(cell, text, 7.2, 5.6)
     if suspects:
         for r, person in enumerate(suspects, 1):
@@ -1627,10 +1632,10 @@ def export_docx(path: str, data: dict, logo_path: str = None) -> str:
         block = doc.add_table(rows=2, cols=1)
         fix_layout(block, (content_w,))
         head_cell, body_cell = block.rows[0].cells[0], block.rows[1].cells[0]
-        shade(head_cell, NAVY)
+        shade(head_cell, palette.primary)
         cell_borders(head_cell)
         cell_borders(body_cell)
-        write_bi_cell(head_cell, title, 7.5, 6, WHITE, "#C9D6E4")
+        write_bi_cell(head_cell, title, 7.5, 6, WHITE, header_text)
         write_cell(body_cell, _value(data, key), 9.5)
 
     # 签署：仅涉案警员签字，名字取第一名涉案警员

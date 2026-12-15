@@ -22,6 +22,19 @@ class InstitutionTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
+    def test_institution_palettes_follow_the_display_abbreviation(self):
+        for short, primary, interaction, accent in (
+            ("LAPD", "#0A2A43", "#17456A", "#B08D3F"),
+            ("LSPD", "#0A2A43", "#17456A", "#B08D3F"),
+            ("LASD", "#1B4D3E", "#4B5320", "#C5A253"),
+            ("LSSD", "#1B4D3E", "#4B5320", "#C5A253"),
+            ("CHP", "#002147", "#003DA5", "#C5A047"),
+            ("SAHP", "#002147", "#003DA5", "#C5A047"),
+        ):
+            with self.subTest(short=short):
+                palette = replace(profiles.DEFAULT, short=short).palette
+                self.assertEqual((palette.primary, palette.interaction, palette.accent), (primary, interaction, accent))
+
     def test_public_catalog_matches_the_versioned_release(self):
         record = json.loads((profiles.BUNDLED_ASSETS / "institutions.json").read_text(encoding="utf-8"))
         released = {row["short"]: profiles.Institution(**row) for row in record["institutions"]}

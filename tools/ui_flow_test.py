@@ -63,6 +63,9 @@ root = tk.Tk()
 root.tk.call("tk", "scaling", 1.2)
 ui = app.ReportApp(root, catalog=profiles.PublishedCatalog(catalog_path))
 root.update()
+check("main window opens in the center of the screen",
+      abs(root.winfo_x() + root.winfo_width() / 2 - root.winfo_screenwidth() / 2) <= 1
+      and abs(root.winfo_y() + root.winfo_height() / 2 - root.winfo_screenheight() / 2) <= 1)
 
 # 1. 常规字段
 ui.fields["case_no"].set("DR-2026-7788")
@@ -277,11 +280,75 @@ for fmt, (ext, _func) in rx.EXPORTERS.items():
 
 with tempfile.TemporaryDirectory() as output_dir:
     folder = Path(output_dir)
+    root.geometry("+120+80")
+    root.update()
     ui._show_entry()
     root.update()
     entry = next(widget for widget in walk(root) if isinstance(widget, app.InstitutionEntry))
+    chooser = entry.winfo_toplevel()
     labels = {widget.cget("text") for widget in walk(entry) if isinstance(widget, app.ttk.Button)}
     check("release only offers institution and department selection", labels == {"取消", "进入报告填写器 →"})
+    check("institution switch is centered on the main window",
+          all(abs(origin() + size() / 2 - root_origin() - root_size() / 2) < 30
+              for origin, size, root_origin, root_size in (
+                  (chooser.winfo_rootx, chooser.winfo_width, root.winfo_rootx, root.winfo_width),
+                  (chooser.winfo_rooty, chooser.winfo_height, root.winfo_rooty, root.winfo_height),
+              )))
+    check("institution selector labels the default department",
+          any(isinstance(widget, app.ttk.Label) and widget.cget("text").startswith("默认显示部门")
+              for widget in walk(entry)))
+    entry.select(profiles.SHERIFF, None)
+    check("institution selector previews sheriff colors before applying",
+          app.ttk.Style(entry).lookup("Institution.Enter.TButton", "background") == "#1B4D3E"
+          and ui.export_btn.cget("bg") == "#0A2A43")
+    entry.select(profiles.DEFAULT, ui.dept_var.get())
+    entry.submit()
+    check("selecting a published institution needs no configuration writes",
+          not entry.winfo_exists() and ui.profile == profiles.DEFAULT and not list(folder.iterdir()))
+    ui._show_entry()
+    root.update()
+    entry = next(widget for widget in walk(root) if isinstance(widget, app.InstitutionEntry))
+    entry.select(long_list, None)
+    chooser = entry.winfo_toplevel()
+    entry.agency.open()
+    root.update()
+    check("institution dropdown uses the rounded choice control", isinstance(entry.agency, app.RoundCombo)
+          and entry.agency._is_open() and root.grab_current() == entry.agency._popup
+          and not any(isinstance(widget, app.RoundBar) for widget in walk(entry.agency._popup)))
+    entry.agency.close()
+
+    entry.department.open()
+    root.update()
+    popup = entry.department._popup
+    viewport = entry.department._popup_card
+    scroll = next(widget for widget in walk(popup) if isinstance(widget, app.RoundBar))
+    start = viewport.yview()[0]
+    viewport.event_generate("<MouseWheel>", delta=-120)
+    root.update()
+    check("long department dropdown uses its capsule scrollbar", viewport.yview()[0] > start
+          and popup.winfo_height() < len(long_list.departments) * entry.department.ROW_H)
+    _height, thumb_height, thumb_top = scroll._geometry()
+    scroll.event_generate("<Button-1>", x=6, y=thumb_top + thumb_height // 2)
+    scroll.event_generate("<B1-Motion>", x=6, y=scroll.winfo_height() - 2)
+    scroll.event_generate("<ButtonRelease-1>", x=6, y=scroll.winfo_height() - 2)
+    root.update()
+    check("capsule scrollbar reaches the final department", viewport.yview()[1] >= 0.99)
+    entry.department.canvas.focus_force()
+    root.update()
+    entry.department._set_active(len(long_list.departments) - 1, reveal=True)
+    entry.department.canvas.event_generate("<Return>")
+    root.update()
+    check("choosing the final department restores the chooser grab",
+          entry.department.get() == long_list.departments[-1] and root.grab_current() == chooser)
+    entry.department.set(long_list.departments[0])
+    entry.department.open()
+    root.update()
+    viewport = entry.department._popup_card
+    viewport.event_generate("<Motion>", x=15, y=entry.department.ROW_H + 10)
+    viewport.event_generate("<Button-1>", x=15, y=entry.department.ROW_H + 10)
+    root.update()
+    check("mouse chooses a department in the modal dropdown", entry.department.get() == long_list.departments[1]
+          and root.grab_current() == chooser)
     entry.select(custom, "第二处")
 
     with patch.object(app.messagebox, "showwarning") as warning:
@@ -324,7 +391,60 @@ with tempfile.TemporaryDirectory() as output_dir:
         ui._apply_profile(custom, "第二处")
         check("restored library requires review", review.call_count == 3 and not ui.library_fallback
               and ui.library[0]["code"] == "T01" and ui.collect()["suspects"] == switched["suspects"])
+    for profile in (custom, profiles.SHERIFF, highway):
+        if profile != custom:
+            prior_photo = ui.preview._photo
+            with patch.object(app.messagebox, "askokcancel", return_value=True), \
+                    patch.object(app.messagebox, "askyesno", return_value=False):
+                ui._apply_profile(profile, profile.departments[0])
+            root.update()
+            check("institution switch refreshes the report preview immediately",
+                  ui.preview._photo is not None and ui.preview._photo is not prior_photo)
+            check("decline prefix change", ui.collect()["case_no"] == switched["case_no"])
+            check("text-only header and shared library", not ui.logo_image and not ui.preview.logo_path
+                  and ui.suspects.rows[0].charges.library == rx.load_penal_code(ui.catalog.common_library))
+        current = ui.collect()
+        palette = profile.palette
+        check(f"{profile.short} form uses institution palette", ui.header_rule.cget("bg") == palette.primary
+              and ui.header_accent.cget("bg") == palette.accent and ui.export_btn.cget("bg") == palette.primary
+              and ui.suspects.add_btn.cget("fg") == palette.primary)
+        check(f"{profile.short} workspace, form and preview use palette surfaces",
+              root.cget("bg") == palette.workspace and ui.form.cget("bg") == palette.workspace
+              and ui.preview.canvas.cget("bg") == palette.preview
+              and ui.fields["case_no"].widget.cget("bg") == palette.surface
+              and ui.header_frames[0].cget("bg") == (app.CARD if palette is profiles.POLICE_PALETTE else palette.primary))
+        for fmt, (ext, _func) in rx.EXPORTERS.items():
+            output = Path(folder) / (profile.short + ext)
+            with patch.object(rl_config, "pageCompression", 0):
+                rx.export_report(fmt, str(output), current, ui.logo_path)
+            check(f"{profile.short} export {fmt}", output.stat().st_size > 0)
+        text = rx.build_text(current)
+        check("institution text and labels", profile.footer in text and profile.case_label in text
+              and profiles.DEFAULT.name_en.upper() not in text.upper())
+        doc = Document(Path(folder) / (profile.short + ".docx"))
+        check("institution DOCX metadata and badge", doc.core_properties.author == profile.name_en
+              and bool(doc.inline_shapes) == bool(profile.logo))
+        check(f"{profile.short} DOCX palette", f'w:fill="{palette.primary[1:]}"' in doc.element.xml
+              and f'w:val="{palette.accent[1:]}"' in doc.element.xml)
+        with Image.open(Path(folder) / (profile.short + ".png")) as page:
+            pixels = {page.getpixel((100, y)) for y in range(page.height)}
+        check(f"{profile.short} PNG palette", all(ImageColor.getrgb(color) in pixels
+              for color in (palette.primary, palette.accent)))
+        pdf = (Path(folder) / (profile.short + ".pdf")).read_bytes()
+        pdf_colors = {tuple(round(float(value) * 255) for value in match)
+                      for match in re.findall(rb"([\d.]+) ([\d.]+) ([\d.]+) rg\b", pdf)}
+        check(f"{profile.short} PDF palette", all(ImageColor.getrgb(color) in pdf_colors
+              for color in (palette.primary, palette.accent)))
 
+    added = ui.suspects.add_row(focus=False)
+    root.update()
+    check("new form controls inherit the current surface", added.name.widget.cget("bg") == highway.palette.surface)
+    with patch.object(app.messagebox, "askyesno", return_value=False):
+        ui._apply_profile(profiles.DEFAULT, profiles.DEFAULT.departments[0])
+    root.update()
+    check("switching back restores the original surfaces", root.cget("bg") == app.BG
+          and ui.header_frames[0].cget("bg") == app.CARD and added.name.widget.cget("bg") == app.CARD
+          and ui.preview.canvas.cget("bg") == app.PREVIEW_BG)
 
 root.destroy()
 ui.catalog.close()

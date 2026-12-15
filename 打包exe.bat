@@ -9,7 +9,7 @@ set "ICON=assets\lspd-brand.png"
 if exist "assets\app.ico" set "ICON=assets\app.ico"
 
 "%PY%" -m PyInstaller --noconfirm --clean --onefile --windowed ^
-  --name "洛圣都警察局报告填写器" ^
+  --name "执法机构报告填写器" ^
   --icon "%ICON%" ^
   --add-data "assets/institutions.json;assets" ^
   --add-data "assets/default_penal_code.json;assets" ^
