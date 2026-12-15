@@ -3738,14 +3738,46 @@ class ReportApp:
 def _smoke_test(app):
     root = app.root
     passed = False
+    log_path = os.environ.get("LAPD_SMOKE_LOG")
+    notes = []
 
-    def verify_form():
+    def log(msg):
+        notes.append(msg)
+        if log_path:
+            try:
+                Path(log_path).write_text("\n".join(notes) + "\n", encoding="utf-8")
+            except OSError:
+                pass
+
+    def on_callback_exception(exc_type, exc_value, exc_tb):
+        log("CALLBACK EXCEPTION:\n" + "".join(traceback.format_exception(exc_type, exc_value, exc_tb)))
+        root.quit()
+
+    def verify_form(attempt=0):
         nonlocal passed
-        case = app.fields["case_no"]
+        root.update_idletasks()
+        case = app.fields.get("case_no")
+        if case is None:
+            if attempt < 30:
+                root.after(100, verify_form, attempt + 1)
+                return
+            log("FAIL: app.fields['case_no'] missing")
+            root.quit()
+            return
         case.set("DR-2026-0001")
-        passed = (case.widget.winfo_viewable() and app.collect()["case_no"] == "DR-2026-0001"
-                  and app.preview.winfo_viewable() and app.update_button.winfo_viewable()
-                  and app.update_button.instate(["!disabled"]) and bool(app.update_button.cget("command")))
+        checks = {
+            "case_viewable": bool(case.widget.winfo_viewable()),
+            "case_value": app.collect()["case_no"] == "DR-2026-0001",
+            "preview_viewable": bool(app.preview.winfo_viewable()),
+            "update_viewable": bool(app.update_button.winfo_viewable()),
+            "update_enabled": bool(app.update_button.instate(["!disabled"])),
+            "update_command": bool(app.update_button.cget("command")),
+        }
+        if not all(checks.values()) and attempt < 30:
+            root.after(100, verify_form, attempt + 1)
+            return
+        passed = all(checks.values())
+        log(f"VERIFY attempt={attempt} checks={checks}")
         root.quit()
 
     def confirm_entry():
@@ -3756,8 +3788,8 @@ def _smoke_test(app):
                 return
         root.after(100, confirm_entry)
 
-    root.report_callback_exception = lambda *_: root.quit()
-    root.after(25000, root.quit)
+    root.report_callback_exception = on_callback_exception
+    root.after(25000, lambda: (log("FAIL: smoke test timed out"), root.quit()))
     root.after_idle(confirm_entry)
     root.mainloop()
     root.destroy()
