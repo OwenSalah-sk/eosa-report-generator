@@ -5,9 +5,11 @@ cd /d "%~dp0"
 set PY=%LOCALAPPDATA%\Python\pythoncore-3.15-64\python.exe
 if not exist "%PY%" set PY=python
 
+set "ICON=assets\eosa-app.ico"
+
 "%PY%" -m PyInstaller --noconfirm --clean --onefile --windowed ^
   --name "洛圣都警察局报告填写器" ^
-  --icon "assets\eosa-app.ico" ^
+  --icon "%ICON%" ^
   --add-data "assets/institutions.json;assets" ^
   --add-data "assets/default_penal_code.json;assets" ^
   --add-data "assets/eosa-app.ico;assets" ^
