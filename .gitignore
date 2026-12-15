@@ -11,5 +11,6 @@ dist/
 !/assets/lspd-brand.png
 !/assets/opening_animation.png
 /assets/*.ico
+!/assets/eosa-app.ico
 /示例输出/*
 !/示例输出/空白模板.txt

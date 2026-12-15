@@ -15,6 +15,7 @@ EXE 同级的 `assets` 文件夹可用于替换开场动效。
 
 | 文件 | 用途 |
 | --- | --- |
+| `assets/eosa-app.ico` | Windows 窗口标题栏、任务栏和 EXE 的内置 EOSA 图标 |
 | `assets/opening_animation.png` | 可替换内置开场动效的 APNG，至少两帧 |
 
 随清单发布的法条 JSON 可以采用以下格式。
