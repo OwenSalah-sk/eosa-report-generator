@@ -2363,6 +2363,7 @@ class PartyEditor(tk.Frame):
 class PreviewPanel(tk.Frame):
     MIN_ZOOM = 1.0
     MAX_ZOOM = 2.4
+    MAX_RENDER_WIDTH = 2400
     PAGE_TOP = 20
 
     def __init__(self, parent, get_data, logo_path):
@@ -2374,6 +2375,7 @@ class PreviewPanel(tk.Frame):
         self._last_width = 0
         self._zoom = 1.0
         self._zoom_anchor = None
+        self._render_failed = False
         self._drag_origin = None
         self._drag_active = False
         self._last_press = 0.0
@@ -2450,12 +2452,25 @@ class PreviewPanel(tk.Frame):
         """有待处理的缩放重绘就先立刻画完，否则它稍后按旧锚点把紧跟其后的平移拉回去。"""
         if self._job is None:
             return
-        self.after_cancel(self._job)
+        try:
+            self.after_cancel(self._job)
+        except tk.TclError:
+            pass
         self.render()
+
+    def _update_hint(self, failed=False):
+        if failed:
+            text = "预览刷新失败（当前显示旧画面）"
+        elif self._zoom <= self.MIN_ZOOM:
+            text = "与 PDF / PNG 导出同版式 · 滚轮缩放 · 按住左键拖拽"
+        else:
+            text = "与 PDF / PNG 导出同版式 · 滚轮缩放 · 拖拽平移 · {}%".format(
+                int(round(self._zoom * 100))
+            )
+        self._hint.configure(text=text)
 
     # 单击本身什么都不做，等指针挪出阈值才开始拖，免得抢掉“点空白处收面板”的默认行为
     def _drag_start(self, event):
-        self._flush_render()
         now = time.monotonic()
         px, py = self._last_press_pos if self._last_press_pos else (None, None)
         near = px is not None and abs(event.x - px) <= 6 and abs(event.y - py) <= 6
@@ -2479,6 +2494,7 @@ class PreviewPanel(tk.Frame):
         if not self._drag_active:
             if abs(event.x - ox) < 4 and abs(event.y - oy) < 4:
                 return "break"
+            self._flush_render()
             self._drag_active = True
             try:
                 self.canvas.configure(cursor="fleur")
@@ -2500,12 +2516,9 @@ class PreviewPanel(tk.Frame):
 
     def _set_zoom(self, value):
         value = max(self.MIN_ZOOM, min(self.MAX_ZOOM, round(float(value), 2)))
-        if abs(value - self._zoom) < 0.01:
+        if abs(value - self._zoom) < 0.01 and not self._render_failed:
             return "break"
         self._zoom = value
-        self._hint.configure(
-            text="与 PDF / PNG 导出同版式 · 滚轮缩放 · 按住左键拖拽" if value <= self.MIN_ZOOM
-            else "与 PDF / PNG 导出同版式 · 滚轮缩放 · 拖拽平移 · {}%".format(int(round(value * 100))))
         self.schedule(40)
         return "break"
 
@@ -2532,13 +2545,17 @@ class PreviewPanel(tk.Frame):
         fit = self.canvas.winfo_width() - 40
         if fit < 320:
             return
-        width = int(fit * self._zoom)
+        width = min(self.MAX_RENDER_WIDTH, int(fit * self._zoom))
         data = self.get_data()
         try:
             img = rx.preview_image(data, self.logo_path, width)
         except Exception:
             traceback.print_exc()
+            self._render_failed = True
+            self._update_hint(failed=True)
             return
+        self._render_failed = False
+        self._update_hint(failed=False)
         self._photo = ImageTk.PhotoImage(img)
         canvas = self.canvas
         canvas.delete("all")
