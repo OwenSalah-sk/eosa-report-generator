@@ -1482,7 +1482,7 @@ class ChargeField(tk.Frame):
     def __init__(self, parent, on_change=None, width=320, library=None):
         super().__init__(parent, bg=CARD)
         self.on_change = on_change
-        self.library = rx.load_penal_code() if library is None else library
+        self.library = rx.load_penal_code(self.catalog.common_library) if library is None else library
         self.tags = []
         self._items = []
         self._photos = []
@@ -2693,15 +2693,17 @@ def play_opening_animation(root, on_complete):
 # ---------------------------------------------------------------- 主程序
 
 class ReportApp:
-    def __init__(self, root: tk.Tk, *, animate_startup=False, check_updates_on_startup=False):
+    def __init__(self, root: tk.Tk, *, animate_startup=False, check_updates_on_startup=False, catalog=None):
         self.root = root
+        self.catalog = catalog if catalog is not None else profiles.PublishedCatalog()
         self._check_updates_on_startup = check_updates_on_startup
         self._updating = False
         self.fields = {}
         self.last_dir = os.path.join(os.path.expanduser("~"), "Desktop")
-        self.profile = profiles.DEFAULT
+        available = self.catalog.load()
+        self.profile = available.get(profiles.DEFAULT.short) or next(iter(available.values()))
         self.department = self.profile.departments[0]
-        self.logo_path = logo_path(self.profile)
+        self.logo_path = logo_path(self.profile, self.catalog)
         self.library = rx.load_penal_code()
         self.library_fallback = False
 
@@ -2735,7 +2737,7 @@ class ReportApp:
 
         department = self.dept_var.get() if switching else self.department
         entry = InstitutionEntry(parent, self.profile, department, enter,
-                                 parent.destroy if switching else None)
+                                 parent.destroy if switching else None, catalog=self.catalog)
         if switching:
             entry.pack()
         else:
@@ -2743,14 +2745,16 @@ class ReportApp:
 
     def _apply_profile(self, profile, department, parent=None):
         parent = parent or self.root
-        library_path = profiles.PROFILE_DIR / profile.library if profile.library else None
-        dedicated = rx.load_penal_code(library_path) if library_path else None
-        fallback = bool(library_path and not dedicated)
-        if fallback and not messagebox.askokcancel(
-                "专属法条库不可用", f"{profile.short} 的专属法条库缺失或无有效条目。是否临时使用公共库？\n"
-                "可取消并在「编辑机构 / Logo」重新导入专属库。", parent=parent):
+        if self.catalog.load().get(profile.short) != profile or department not in profile.departments:
+            messagebox.showwarning("机构或部门不可用", "请选择发布清单中的机构和部门。", parent=parent)
             return False
-        library = dedicated or rx.load_penal_code()
+        library_path = self.catalog.asset(profile.library) if profile.library else None
+        dedicated = rx.load_penal_code(library_path) if library_path else None
+        fallback = bool(profile.library and not dedicated)
+        if fallback and not messagebox.askokcancel(
+                "专属法条库不可用", f"{profile.short} 的专属法条库缺失或无有效条目。是否临时使用公共库？", parent=parent):
+            return False
+        library = dedicated or rx.load_penal_code(self.catalog.common_library)
         if hasattr(self, "suspects") and (library != self.library or fallback != self.library_fallback
                                           or profile.library != self.profile.library):
             retained = [f"#{index}  {row.charges.get()}" for index, row in enumerate(self.suspects.rows, 1)
@@ -2767,20 +2771,11 @@ class ReportApp:
             replace_prefix = messagebox.askyesno(
                 "更新案件编号", f"是否将编号前缀 {old_prefix} 改为 {profile.prefix}？其余部分将保留。", parent=parent)
 
-        try:
-            with profiles.profile_lock(read_only=True):
-                if profiles.load_profiles().get(profile.short) != profile or department not in profile.departments:
-                    raise profiles.ProfileConflict(f"{profile.short} 的配置在确认期间已更改。")
-                if library_path and rx.load_penal_code(library_path) != dedicated:
-                    raise profiles.ProfileConflict(f"{profile.short} 的法条库在确认期间已更改。")
-                self.logo_path = logo_path(profile)
-                self.profile = profile
-                self.department = department
-                self.library = library
-                self.library_fallback = fallback
-        except OSError as error:
-            messagebox.showerror("无法核对机构配置", str(error), parent=parent)
-            return False
+        self.logo_path = logo_path(profile, self.catalog)
+        self.profile = profile
+        self.department = department
+        self.library = library
+        self.library_fallback = fallback
         if not hasattr(self, "preview"):
             self._show_form()
             return True
@@ -3175,7 +3170,7 @@ class ReportApp:
         warning = " · 专属库不可用，临时使用公共库" if self.library_fallback else ""
         self.version_label.configure(text=f"{self.profile.short} · {APP_VERSION}{warning}")
         self.logo_image = None
-        badge_path = logo_path(self.profile, interface=True)
+        badge_path = self.logo_path
         if badge_path:
             with Image.open(badge_path) as image:
                 self.logo_image = ImageTk.PhotoImage(image.convert("RGBA").resize((46, 46), Image.LANCZOS))
@@ -3805,11 +3800,19 @@ def main():
         pass
     resolve_fonts(root)
     smoke_test = "--smoke-test" in sys.argv
-    app = ReportApp(root, animate_startup=True, check_updates_on_startup=not smoke_test)
+    try:
+        app = ReportApp(root, animate_startup=True, check_updates_on_startup=not smoke_test)
+    except (OSError, ValueError) as error:
+        messagebox.showerror("无法打开报告填写器", str(error), parent=root)
+        root.destroy()
+        raise SystemExit(1) from error
     root.deiconify()
-    if smoke_test:
-        raise SystemExit(_smoke_test(app))
-    root.mainloop()
+    try:
+        if smoke_test:
+            raise SystemExit(_smoke_test(app))
+        root.mainloop()
+    finally:
+        app.catalog.close()
 
 
 if __name__ == "__main__":

@@ -1,7 +1,10 @@
 import json
 import tempfile
 import unittest
-from dataclasses import replace
+from base64 import b64encode
+from dataclasses import asdict, replace
+from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,107 +22,57 @@ class InstitutionTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
-        directory = patch.object(profiles, "PROFILE_DIR", self.folder)
-        directory.start()
-        self.addCleanup(directory.stop)
+    def test_public_catalog_matches_the_versioned_release(self):
+        record = json.loads((profiles.BUNDLED_ASSETS / "institutions.json").read_text(encoding="utf-8"))
+        released = {row["short"]: profiles.Institution(**row) for row in record["institutions"]}
+        first = next(iter(released.values()))
+        catalog = profiles.PublishedCatalog()
+        self.addCleanup(catalog.close)
+        self.assertEqual(catalog.load(), released)
+        local = self.folder / f"profile-{first.short}.json"
+        local.write_text(json.dumps(asdict(replace(first, departments=("未发布部门",)))), encoding="utf-8")
+        with patch("pathlib.Path.home", return_value=self.folder):
+            catalog = profiles.PublishedCatalog()
+            self.addCleanup(catalog.close)
+            self.assertEqual(catalog.load()[first.short].departments, first.departments)
 
-    def test_conflicting_creates_and_stale_updates(self):
-        first = replace(profiles.SHERIFF, short="TEST")
-        second = replace(first, name_cn="新区分局")
-        profiles.save_profile(first)
-        with self.assertRaises(profiles.ProfileConflict):
-            profiles.save_profile(second)
-        profiles.save_profile(second, first)
-        with self.assertRaises(profiles.ProfileConflict):
-            profiles.save_profile(replace(first, prefix="CAD"), first)
-        self.assertEqual(profiles.load_profiles()[first.short], second)
-        profiles.save_profile(replace(profiles.DEFAULT, logo=""), profiles.DEFAULT)
-        with self.assertRaises(profiles.ProfileConflict):
-            profiles.save_profile(profiles.DEFAULT, profiles.DEFAULT)
+    def test_release_catalog_validates_duplicate_institutions_and_departments(self):
+        path = self.folder / "institutions.json"
+        profile = asdict(profiles.DEFAULT)
+        for rows, message in (([profile, profile], "简称不能重复"),
+                              ([{**profile, "departments": ["巡逻部", "巡逻部"]}], "部门名称不能重复")):
+            with self.subTest(message=message):
+                path.write_text(json.dumps({"version": 1, "institutions": rows, "resources": {}}),
+                                encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, message):
+                    profiles.PublishedCatalog(path)
 
-    def test_read_only_selection_does_not_create_directory_or_lock(self):
-        for folder in (self.folder, self.folder / "missing"):
-            with patch.object(profiles, "PROFILE_DIR", folder), patch.object(Path, "mkdir", side_effect=PermissionError):
-                with profiles.profile_lock(read_only=True):
-                    self.assertEqual(profiles.load_profiles()["LSPD"], profiles.DEFAULT)
-                self.assertFalse((folder / ".profiles.lock").exists())
-                with self.assertRaises(PermissionError):
-                    profiles.save_profile(profiles.DEFAULT, profiles.DEFAULT)
-
-    def test_assets_are_committed_only_with_profile(self):
-        source = self.folder / "source.png"
-        Image.new("RGB", (16, 16)).save(source)
-        logo, image = profiles.prepare_logo(source)
-        library, entries = profiles.prepare_library([{"zh": "测试"}])
-        pending = {logo: image, library: entries}
-        profile = replace(profiles.DEFAULT, logo=logo, library=library)
-        self.assertEqual(list(self.folder.iterdir()), [source])
-        with self.assertRaises(profiles.ProfileConflict):
-            profiles.save_profile(profile, pending=pending)
-        self.assertFalse((self.folder / logo).exists())
-        self.assertFalse((self.folder / library).exists())
-
-        shared = replace(profiles.SHERIFF, logo=logo)
-        profiles.save_profile(shared, profiles.SHERIFF, pending=pending)
-        self.assertFalse((self.folder / library).exists())
-        store = profiles._store
-
-        def fail_profile(filename, content):
-            if filename.startswith("profile-"):
-                raise OSError("配置写入失败")
-            return store(filename, content)
-
-        with patch.object(profiles, "_store", side_effect=fail_profile), self.assertRaises(OSError):
-            profiles.save_profile(profile, profiles.DEFAULT, pending=pending)
-        self.assertEqual((self.folder / logo).read_bytes(), image)
-        self.assertFalse((self.folder / library).exists())
-        self.assertEqual(profiles.load_profiles()["LSPD"], profiles.DEFAULT)
-        profiles.save_profile(profile, profiles.DEFAULT, pending=pending)
-        self.assertEqual((self.folder / library).read_bytes(), entries)
-
-    def test_interface_badge_does_not_override_report_or_upload(self):
-        badge = self.folder / "seal_128.png"
-        report = self.folder / "seal.png"
-        for path in (badge, report):
-            Image.new("RGB", (10, 10)).save(path)
-        logo, content = profiles.prepare_logo(report)
-        custom = replace(profiles.DEFAULT, logo=logo)
-        profiles.save_profile(custom, profiles.DEFAULT, pending={logo: content})
-        with patch.object(rx, "resource_path", side_effect=lambda name: str(self.folder / Path(name).name)):
-            self.assertEqual(logo_path(profiles.DEFAULT, interface=True), str(badge))
-            self.assertEqual(logo_path(profiles.DEFAULT), str(report))
-            self.assertEqual(logo_path(custom, interface=True), str(self.folder / custom.logo))
-            badge.write_bytes(b"invalid")
-            self.assertEqual(logo_path(profiles.DEFAULT, interface=True), str(report))
-
-    def test_rebuild_requires_confirmation_and_preserves_original(self):
-        custom = replace(profiles.SHERIFF, short="TEST")
-        for profile, content in ((custom, b""), (profiles.DEFAULT, b"\xffbroken")):
-            path = self.folder / f"profile-{profile.short}.json"
-            path.write_bytes(content)
-            damaged = {}
-            original = profiles.load_profiles(damaged=damaged).get(profile.short)
-            with self.assertRaises(profiles.ProfileConflict):
-                profiles.save_profile(profile, original)
-            self.assertEqual(path.read_bytes(), content)
-            profiles.save_profile(profile, original, recover=damaged[profile.short])
-            backup, = self.folder.glob(path.name + ".*.bak")
-            self.assertEqual(backup.read_bytes(), content)
-            self.assertEqual(profiles.load_profiles()[profile.short], profile)
-
-    def test_recovery_cannot_overwrite_a_concurrent_repair(self):
-        profile = replace(profiles.SHERIFF, short="TEST")
-        path = self.folder / "profile-TEST.json"
-        path.write_bytes(b"{broken")
-        snapshot = path.read_bytes()
-        path.write_bytes(b"{changed")
-        with self.assertRaises(profiles.ProfileConflict):
-            profiles.save_profile(profile, recover=snapshot)
-        profiles.save_profile(profile, recover=path.read_bytes())
-        with self.assertRaises(profiles.ProfileConflict):
-            profiles.save_profile(replace(profile, prefix="CAD"), recover=snapshot)
-        self.assertEqual(profiles.load_profiles()[profile.short], profile)
-
+    def test_release_catalog_uses_only_published_branding_and_verifies_resources(self):
+        image = BytesIO()
+        Image.new("RGB", (16, 16), "blue").save(image, format="PNG")
+        contents = image.getvalue()
+        charges = json.dumps([{"zh": "测试", "code": "T01"}]).encode()
+        logo = sha256(contents).hexdigest() + ".png"
+        library = sha256(charges).hexdigest() + ".json"
+        updated = replace(profiles.DEFAULT, logo=logo, library=library)
+        path = self.folder / "institutions.json"
+        record = {"version": 1, "institutions": [asdict(updated)], "resources": {
+            logo: b64encode(contents).decode("ascii"),
+            library: b64encode(charges).decode("ascii"),
+        }}
+        path.write_text(json.dumps(record), encoding="utf-8")
+        catalog = profiles.PublishedCatalog(path)
+        self.addCleanup(catalog.close)
+        self.assertEqual(catalog.load()["LSPD"], updated)
+        self.assertEqual(Path(logo_path(updated, catalog)).read_bytes(), contents)
+        self.assertEqual(rx.load_penal_code(catalog.asset(library))[0]["code"], "T01")
+        self.assertIsNone(catalog.asset("unpublished.png"))
+        self.assertEqual(logo_path(profiles.DEFAULT, catalog),
+                         str(profiles.BUNDLED_ASSETS / "lspd-brand.png"))
+        record["resources"][logo] = "YQ=="
+        path.write_text(json.dumps(record), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "校验失败"):
+            profiles.PublishedCatalog(path)
     def test_deep_json_allows_fallback_and_rejects_import(self):
         path = self.folder / "deep.json"
         path.write_text('{"charges":[{"zh":"Test"}],"metadata":' + '[' * 10000 + ']' * 10000 + '}')
