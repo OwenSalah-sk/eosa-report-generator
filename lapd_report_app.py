@@ -13,7 +13,6 @@ import sys
 import tempfile
 import time
 import traceback
-import webbrowser
 from datetime import date, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
@@ -30,7 +29,17 @@ from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageTk
 import institution as profiles
 from institution_entry import InstitutionEntry, logo_path
 import report_export as rx
-from release_update import UpdateCheckError, check_for_update
+from release_update import (
+    UpdateCancelledError,
+    UpdateCheckError,
+    UpdateDownloadError,
+    UpdateInstallError,
+    can_self_update,
+    check_for_update,
+    download_update,
+    ensure_writable_install_dir,
+    install_update,
+)
 from report_export import resource_path
 
 APP_NAME = f"{profiles.DEFAULT.name_cn}报告填写器"
@@ -2687,6 +2696,7 @@ class ReportApp:
     def __init__(self, root: tk.Tk, *, animate_startup=False, check_updates_on_startup=False):
         self.root = root
         self._check_updates_on_startup = check_updates_on_startup
+        self._updating = False
         self.fields = {}
         self.last_dir = os.path.join(os.path.expanduser("~"), "Desktop")
         self.profile = profiles.DEFAULT
@@ -2800,7 +2810,7 @@ class ReportApp:
             self.root.after_idle(lambda: self._check_for_updates(automatic=True))
 
     def _check_for_updates(self, *, automatic=False):
-        if self.update_button.instate(["disabled"]):
+        if self._updating or self.update_button.instate(["disabled"]):
             return
         self.update_button.configure(state=tk.DISABLED, text="检查中…", cursor="")
         results = SimpleQueue()
@@ -2812,6 +2822,8 @@ class ReportApp:
                 results.put(exc)
 
         def finish():
+            if not self.root.winfo_exists():
+                return
             try:
                 update = results.get_nowait()
             except Empty:
@@ -2829,20 +2841,206 @@ class ReportApp:
                     )
             else:
                 self.update_button.configure(
-                    text=f"新版 {update.version} · 下载",
-                    command=lambda: self._open_update_download(update.download_url),
+                    text=f"新版 {update.version} · 更新",
+                    command=lambda u=update: self._start_in_app_update(u),
                 )
+                if not automatic and messagebox.askyesno(
+                    "发现新版本",
+                    f"发现新版本 {update.version}（当前 {APP_VERSION}）。\n\n是否立即在软件内下载并安装更新？",
+                    parent=self.root,
+                ):
+                    self._start_in_app_update(update)
 
         Thread(target=fetch, daemon=True).start()
         self.root.after(100, finish)
 
-    def _open_update_download(self, url):
-        try:
-            if webbrowser.open(url):
+    def _start_in_app_update(self, update):
+        if self._updating:
+            return
+        self_update = can_self_update()
+        if self_update:
+            try:
+                ensure_writable_install_dir()
+            except UpdateInstallError as exc:
+                messagebox.showwarning("无法自动更新", str(exc), parent=self.root)
                 return
-        except (OSError, webbrowser.Error):
-            pass
-        messagebox.showwarning("无法打开下载链接", f"请在浏览器中打开以下地址：\n{url}", parent=self.root)
+            dest_dir = Path(tempfile.mkdtemp(prefix="lapd-report-update-"))
+        else:
+            downloads = Path.home() / "Downloads"
+            dest_dir = downloads if downloads.is_dir() else Path.cwd()
+
+        self._updating = True
+        self.update_button.configure(state=tk.DISABLED, text="下载更新中…", cursor="")
+
+        dialog = tk.Toplevel(self.root)
+        dialog.title(f"下载更新 {update.version}")
+        dialog.configure(bg=CARD)
+        dialog.resizable(False, False)
+        dialog.transient(self.root)
+        dialog.grab_set()
+
+        body = tk.Frame(dialog, bg=CARD, padx=24, pady=20)
+        body.pack(fill=tk.BOTH, expand=True)
+        tk.Label(
+            body, text=f"正在下载新版本 {update.version}",
+            font=(FONT_CN, 13, "bold"), bg=CARD, fg=INK, anchor="w",
+        ).pack(fill=tk.X)
+        status_var = tk.StringVar(value="正在连接更新服务器…")
+        tk.Label(
+            body, textvariable=status_var,
+            font=(UI_FONT, 10), bg=CARD, fg=MUTED, anchor="w",
+        ).pack(fill=tk.X, pady=(8, 12))
+
+        bar = ttk.Progressbar(body, length=380, mode="indeterminate")
+        bar.pack(fill=tk.X)
+        bar.start(12)
+        determinate = False
+
+        cancel_event = Event()
+        events = SimpleQueue()
+
+        def request_cancel():
+            cancel_event.set()
+            cancel_btn.configure(state=tk.DISABLED, text="正在取消…")
+            status_var.set("正在取消下载…")
+
+        footer = tk.Frame(body, bg=CARD)
+        footer.pack(fill=tk.X, pady=(16, 0))
+        cancel_btn = ttk.Button(footer, text="取消", style="Update.TButton", command=request_cancel)
+        cancel_btn.pack(side=tk.RIGHT)
+        dialog.protocol("WM_DELETE_WINDOW", request_cancel)
+
+        dialog.update_idletasks()
+        dw, dh = dialog.winfo_reqwidth(), dialog.winfo_reqheight()
+        rx_pos = self.root.winfo_rootx() + max(0, (self.root.winfo_width() - dw) // 2)
+        ry_pos = self.root.winfo_rooty() + max(0, (self.root.winfo_height() - dh) // 2)
+        dialog.geometry(f"+{rx_pos}+{ry_pos}")
+
+        def worker():
+            try:
+                staged = download_update(
+                    update,
+                    dest_dir,
+                    current_version=APP_VERSION,
+                    progress_cb=lambda done, total: events.put(("progress", done, total)),
+                    cancel_event=cancel_event,
+                )
+            except UpdateCancelledError:
+                events.put(("cancelled", None))
+            except UpdateDownloadError as exc:
+                events.put(("error", str(exc)))
+            else:
+                events.put(("done", staged))
+
+        def cleanup_temp_dir():
+            if not self_update:
+                return
+            try:
+                for child in dest_dir.iterdir():
+                    child.unlink(missing_ok=True)
+                dest_dir.rmdir()
+            except OSError:
+                pass
+
+        def close_dialog():
+            try:
+                bar.stop()
+            except tk.TclError:
+                pass
+            try:
+                if dialog.winfo_exists():
+                    dialog.grab_release()
+                    dialog.destroy()
+            except tk.TclError:
+                pass
+
+        def restore_button(label):
+            self._updating = False
+            self.update_button.configure(
+                state=tk.NORMAL,
+                text=label,
+                cursor="hand2",
+                command=lambda u=update: self._start_in_app_update(u),
+            )
+
+        def poll():
+            nonlocal determinate
+            if not self.root.winfo_exists():
+                cancel_event.set()
+                return
+            latest_progress = None
+            terminal = None
+            while True:
+                try:
+                    item = events.get_nowait()
+                except Empty:
+                    break
+                if item[0] == "progress":
+                    latest_progress = item
+                else:
+                    terminal = item
+
+            if latest_progress is not None and terminal is None:
+                _, done, total = latest_progress
+                done_mb = done / (1024 * 1024)
+                if total and total > 0:
+                    if not determinate:
+                        bar.stop()
+                        bar.configure(mode="determinate", maximum=100)
+                        determinate = True
+                    pct = min(100, int(done * 100 / total))
+                    bar["value"] = pct
+                    total_mb = total / (1024 * 1024)
+                    status_var.set(f"已下载 {done_mb:.1f} MB / {total_mb:.1f} MB（{pct}%）")
+                else:
+                    status_var.set(f"已下载 {done_mb:.1f} MB…")
+
+            if terminal is None:
+                self.root.after(80, poll)
+                return
+
+            kind, payload = terminal
+            if kind == "cancelled":
+                close_dialog()
+                cleanup_temp_dir()
+                restore_button(f"新版 {update.version} · 更新")
+                return
+            if kind == "error":
+                close_dialog()
+                cleanup_temp_dir()
+                restore_button(f"新版 {update.version} · 重试更新")
+                messagebox.showwarning("更新失败", payload, parent=self.root)
+                return
+
+            if self_update:
+                status_var.set("下载完成，正在安装并重启…")
+                cancel_btn.configure(state=tk.DISABLED)
+                try:
+                    dialog.update_idletasks()
+                except tk.TclError:
+                    pass
+                try:
+                    install_update(payload)
+                except UpdateInstallError as exc:
+                    close_dialog()
+                    cleanup_temp_dir()
+                    restore_button(f"新版 {update.version} · 重试更新")
+                    messagebox.showwarning("安装失败", str(exc), parent=self.root)
+                    return
+                close_dialog()
+                self.root.destroy()
+            else:
+                close_dialog()
+                restore_button(f"新版 {update.version} · 更新")
+                messagebox.showinfo(
+                    "更新已下载",
+                    f"新版本 {update.version} 已在软件内下载完成：\n{payload}\n\n"
+                    "当前为源码运行模式，无法自动覆盖程序，请手动运行或替换。",
+                    parent=self.root,
+                )
+
+        Thread(target=worker, daemon=True).start()
+        self.root.after(80, poll)
 
     # ------------------------------------------------------------ 外观
     ICON_SIZES = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]

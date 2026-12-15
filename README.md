@@ -8,7 +8,7 @@
 
 Windows x64 用户可从 [Releases](https://github.com/OwenSalah-sk/lapd-report-filler/releases/latest) 下载 `LAPD-Report-Filler-windows-x64.exe`，双击即可启动，无需安装 Python。
 
-从 `v0.1.2` 起，应用启动后会在后台检查 GitHub 正式版，也可点右上角的「检查更新」。新版可用时，页眉会显示版本号与下载按钮。下载完成后，先关闭旧版，再启动新版 EXE。
+从 `v0.2.0` 起，应用支持在软件内直接下载、校验并自动安装更新（无需跳转浏览器打开 GitHub）：启动后在后台检查正式版，也可点右上角的「检查更新」；确认后会在软件内显示下载进度，完成后自动替换当前 EXE 并重启。
 
 在 Windows 安装带 Tcl/Tk 的 Python，然后在项目目录运行：
 
@@ -93,7 +93,7 @@ python lapd_report_app.py
 ```text
 lapd_report_app.py   表单、交互与预览
 report_export.py     PDF、PNG、TXT 和 DOCX 的渲染与导出
-release_update.py    GitHub Release 版本与下载附件检查
+release_update.py    GitHub Release 检查、软件内下载校验与自动覆盖安装
 assets/              自备素材的文件名和放置说明
 示例输出/            空白报告示例，开发脚本也可在此生成预览
 tools/               开发自检与截图工具

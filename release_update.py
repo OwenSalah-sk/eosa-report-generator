@@ -1,31 +1,64 @@
-"""Check GitHub Releases for a newer Windows build."""
+"""Check, download, verify, and install GitHub Releases updates in-app."""
 
+import hashlib
 import json
+import os
 import re
+import subprocess
+import sys
+import tempfile
 from dataclasses import dataclass
 from http.client import HTTPException
-from typing import Optional
+from pathlib import Path
+from threading import Event
+from typing import Callable, Optional
 from urllib.request import Request, urlopen
 
 
 REPOSITORY = "OwenSalah-sk/lapd-report-filler"
 LATEST_RELEASE_URL = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
+RELEASE_DOWNLOAD_PREFIX = f"https://github.com/{REPOSITORY}/releases/download/"
 WINDOWS_ASSET_NAME = "LAPD-Report-Filler-windows-x64.exe"
+DOWNLOAD_CHUNK_SIZE = 64 * 1024
+
+_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+_CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
 
 
 class UpdateCheckError(Exception):
     """The latest release could not be checked."""
 
 
+class UpdateDownloadError(Exception):
+    """The update package could not be downloaded or verified."""
+
+
+class UpdateCancelledError(UpdateDownloadError):
+    """The user cancelled the in-app update download."""
+
+
+class UpdateInstallError(Exception):
+    """The downloaded update could not be installed."""
+
+
 @dataclass(frozen=True)
 class AvailableUpdate:
     version: str
     download_url: str
+    size: Optional[int] = None
+    sha256: Optional[str] = None
 
 
 def _version_parts(tag: str):
     match = re.fullmatch(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)", tag)
     return tuple(map(int, match.groups())) if match else None
+
+
+def _parse_sha256_digest(digest) -> Optional[str]:
+    if not isinstance(digest, str):
+        return None
+    match = re.fullmatch(r"sha256:([0-9a-fA-F]{64})", digest.strip())
+    return match.group(1).lower() if match else None
 
 
 def check_for_update(current_version: str) -> Optional[AvailableUpdate]:
@@ -49,13 +82,228 @@ def check_for_update(current_version: str) -> Optional[AvailableUpdate]:
 
     if release.get("draft") or release.get("prerelease") or latest is None or latest <= current:
         return None
-    if not any(
-        isinstance(asset, dict)
-        and asset.get("name") == WINDOWS_ASSET_NAME
-        and asset.get("state") == "uploaded"
-        for asset in assets
-    ):
+
+    matched_asset = next(
+        (
+            asset for asset in assets
+            if isinstance(asset, dict)
+            and asset.get("name") == WINDOWS_ASSET_NAME
+            and asset.get("state") == "uploaded"
+        ),
+        None,
+    )
+    if matched_asset is None:
         return None
 
-    url = f"https://github.com/{REPOSITORY}/releases/download/{tag}/{WINDOWS_ASSET_NAME}"
-    return AvailableUpdate(tag, url)
+    raw_size = matched_asset.get("size")
+    size = raw_size if isinstance(raw_size, int) and not isinstance(raw_size, bool) and raw_size > 0 else None
+    sha256 = _parse_sha256_digest(matched_asset.get("digest"))
+    url = f"{RELEASE_DOWNLOAD_PREFIX}{tag}/{WINDOWS_ASSET_NAME}"
+    return AvailableUpdate(tag, url, size=size, sha256=sha256)
+
+
+def can_self_update() -> bool:
+    """Return True when running as a packaged Windows single-file EXE."""
+    return sys.platform == "win32" and bool(getattr(sys, "frozen", False))
+
+
+def ensure_writable_install_dir(target_exe: Optional[Path] = None) -> Path:
+    """Resolve the target EXE path and verify its parent directory is writable."""
+    target = Path(target_exe if target_exe is not None else sys.executable).resolve()
+    parent = target.parent
+    try:
+        with tempfile.NamedTemporaryFile(dir=parent, prefix=".lapd-update-probe-", delete=True):
+            pass
+    except OSError as exc:
+        raise UpdateInstallError(
+            f"当前程序所在目录不可写：{parent}\n请将程序移至可写目录或以管理员身份运行后再更新。"
+        ) from exc
+    return target
+
+
+def download_update(
+    update: AvailableUpdate,
+    dest_dir: Path,
+    *,
+    current_version: str = "",
+    progress_cb: Optional[Callable[[int, Optional[int]], None]] = None,
+    cancel_event: Optional[Event] = None,
+    timeout: int = 30,
+) -> Path:
+    """Stream and verify the release EXE inside the app without opening a browser."""
+    if not isinstance(update.download_url, str) or not update.download_url.startswith(RELEASE_DOWNLOAD_PREFIX):
+        raise UpdateDownloadError("更新下载地址不受信任。")
+
+    dest_dir = Path(dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    safe_version = re.sub(r"[^0-9A-Za-z._-]", "_", update.version) or "latest"
+    part_path = dest_dir / f".{WINDOWS_ASSET_NAME}.{os.getpid()}.part"
+    final_path = dest_dir / f"LAPD-Report-Filler-{safe_version}.exe"
+
+    request = Request(update.download_url, headers={
+        "Accept": "application/octet-stream",
+        "User-Agent": f"LAPD-Report-Filler/{current_version or 'updater'}",
+    })
+
+    hasher = hashlib.sha256()
+    downloaded = 0
+    total_bytes = update.size
+    header_bytes = bytearray()
+
+    try:
+        if cancel_event is not None and cancel_event.is_set():
+            raise UpdateCancelledError("已取消下载。")
+
+        with urlopen(request, timeout=timeout) as response:
+            final_url = getattr(response, "geturl", lambda: None)()
+            if isinstance(final_url, str) and not final_url.startswith("https://"):
+                raise UpdateDownloadError("更新下载连接不安全，已中止下载。")
+            headers = getattr(response, "headers", None)
+            if headers is not None:
+                raw_len = headers.get("Content-Length")
+                if raw_len is not None:
+                    try:
+                        parsed_len = int(raw_len)
+                        if parsed_len > 0:
+                            total_bytes = parsed_len
+                    except ValueError:
+                        pass
+
+            if progress_cb is not None:
+                progress_cb(0, total_bytes)
+
+            with open(part_path, "wb") as out:
+                while True:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise UpdateCancelledError("已取消下载。")
+                    chunk = response.read(DOWNLOAD_CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    if len(header_bytes) < 2:
+                        header_bytes.extend(chunk[:2 - len(header_bytes)])
+                    out.write(chunk)
+                    hasher.update(chunk)
+                    downloaded += len(chunk)
+                    if progress_cb is not None:
+                        progress_cb(downloaded, total_bytes)
+
+        if downloaded == 0:
+            raise UpdateDownloadError("下载的文件为空，请稍后重试。")
+        if total_bytes is not None and downloaded != total_bytes:
+            raise UpdateDownloadError("下载不完整，请检查网络后重试。")
+        if update.sha256 and hasher.hexdigest().lower() != update.sha256.lower():
+            raise UpdateDownloadError("更新文件校验失败，请重试。")
+        if bytes(header_bytes) != b"MZ":
+            raise UpdateDownloadError("下载的文件不是有效的 Windows 可执行程序。")
+
+        os.replace(part_path, final_path)
+        return final_path
+    except UpdateDownloadError:
+        _unlink_quietly(part_path)
+        raise
+    except (OSError, HTTPException, ValueError) as exc:
+        _unlink_quietly(part_path)
+        raise UpdateDownloadError(f"下载更新失败：{exc}") from exc
+
+
+def _unlink_quietly(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def _clean_pyinstaller_env() -> dict:
+    """Strip PyInstaller bootloader variables so the restarted EXE unpacks cleanly."""
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if not (key.startswith("_PYI_") or key.startswith("_MEIPASS"))
+    }
+
+
+def _batch_escape(value: str) -> str:
+    if any(ch in value for ch in ('"', "\r", "\n", "\x00")):
+        raise UpdateInstallError("程序路径包含不支持的字符，无法自动安装更新。")
+    return value.replace("%", "%%")
+
+
+def _build_replace_script(staged_exe: Path, target_exe: Path) -> str:
+    src = _batch_escape(str(staged_exe))
+    src_dir = _batch_escape(str(staged_exe.parent))
+    dst = _batch_escape(str(target_exe))
+    bak = _batch_escape(f"{target_exe}.bak")
+    return (
+        "@echo off\r\n"
+        "setlocal DisableDelayedExpansion\r\n"
+        "chcp 65001 >nul\r\n"
+        f'set "SRC={src}"\r\n'
+        f'set "SRC_DIR={src_dir}"\r\n'
+        f'set "DST={dst}"\r\n'
+        f'set "BAK={bak}"\r\n'
+        "set /a tries=0\r\n"
+        ":wait_loop\r\n"
+        "set /a tries+=1\r\n"
+        "if %tries% gtr 60 goto fail\r\n"
+        "ping -n 2 127.0.0.1 >nul\r\n"
+        'if exist "%BAK%" del /f /q "%BAK%" >nul 2>&1\r\n'
+        'move /y "%DST%" "%BAK%" >nul 2>&1\r\n'
+        "if errorlevel 1 goto wait_loop\r\n"
+        'copy /y "%SRC%" "%DST%" >nul 2>&1\r\n'
+        "if errorlevel 1 (\r\n"
+        '    move /y "%BAK%" "%DST%" >nul 2>&1\r\n'
+        "    goto fail\r\n"
+        ")\r\n"
+        'del /f /q "%SRC%" >nul 2>&1\r\n'
+        'rd /q "%SRC_DIR%" >nul 2>&1\r\n'
+        'del /f /q "%BAK%" >nul 2>&1\r\n'
+        'start "" "%DST%"\r\n'
+        "goto cleanup\r\n"
+        ":fail\r\n"
+        'if exist "%BAK%" if not exist "%DST%" move /y "%BAK%" "%DST%" >nul 2>&1\r\n'
+        ":cleanup\r\n"
+        'del /f /q "%~f0" >nul 2>&1\r\n'
+    )
+
+
+def install_update(staged_exe: Path, target_exe: Optional[Path] = None) -> Path:
+    """Spawn a detached Windows helper that replaces the running EXE and relaunches it."""
+    if target_exe is None and not can_self_update():
+        raise UpdateInstallError("当前不是 Windows 打包程序，无法自动覆盖安装。")
+
+    staged = Path(staged_exe).resolve()
+    if not staged.is_file():
+        raise UpdateInstallError("找不到已下载的更新文件。")
+
+    target = ensure_writable_install_dir(target_exe)
+    script_body = _build_replace_script(staged, target)
+
+    script_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            prefix="lapd-report-update-",
+            suffix=".bat",
+            delete=False,
+        ) as handle:
+            handle.write(script_body)
+            script_path = Path(handle.name)
+
+        subprocess.Popen(
+            ["cmd.exe", "/d", "/c", str(script_path)],
+            cwd=str(target.parent),
+            env=_clean_pyinstaller_env(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=_CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP,
+        )
+    except OSError as exc:
+        if script_path is not None:
+            _unlink_quietly(script_path)
+        raise UpdateInstallError(f"无法启动自动更新安装程序：{exc}") from exc
+
+    return script_path
