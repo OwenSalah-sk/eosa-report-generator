@@ -37,6 +37,66 @@ class ReleaseUpdateTest(unittest.TestCase):
         with patch.object(updater, "urlopen", return_value=io.StringIO(json.dumps(release))):
             return updater.check_for_update("v0.1.2")
 
+    def test_release_body(self):
+        self.assertEqual(self.check_release().notes, "")
+        for body in ("## 修复", "", None, 12, []):
+            with self.subTest(body=body):
+                self.assertEqual(self.check_release(body=body).notes, body if isinstance(body, str) else "")
+
+    def test_readable_release_notes(self):
+        spans = list(updater.format_release_notes("## 新增\n- **预览**：`v0.3.1` [详情](https://example.org)"))
+        self.assertIn(("新增", "heading"), spans)
+        self.assertIn(("预览", "bold"), spans)
+        self.assertEqual("".join(text for text, _ in spans), "新增\n• 预览：v0.3.1 详情\n")
+        self.assertIn("未附带", "".join(t for t, _ in updater.format_release_notes("  ")))
+
+    def test_notes_only_passed_on_success(self):
+        path = Path("A & B 100%") / "notes.json"
+        script = updater._build_replace_script(Path("a.exe"), Path("b.exe"), path)
+        success, failure = script.split(":fail")
+        self.assertIn('set "NOTES=' + str(path).replace("%", "%%") + '"', success)
+        self.assertIn('start "" "%DST%" --post-update-notes "%NOTES%"', success)
+        self.assertIn('del /f /q "%NOTES%"', failure)
+        self.assertNotIn("start ", failure)
+        with self.assertRaises(updater.UpdateInstallError):
+            updater._build_replace_script(Path("a"), Path("b"), Path('bad"name'))
+
+    def test_install_passes_notes_once_and_cleans_failed_spawn(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(tempfile, "tempdir", tmp):
+            folder = Path(tmp)
+            staged, target = folder / "new.exe", folder / "old.exe"
+            staged.write_bytes(b"MZ")
+            update = self.check_release(body="## 更新 & %PATH%")
+            with patch.object(updater.subprocess, "Popen"):
+                script = updater.install_update(staged, target, update=update, previous_version="v0.1.2")
+            path, = folder.glob("*.json")
+            content = script.read_text(encoding="utf-8")
+            self.assertIn(path.name, content)
+            self.assertNotIn(update.notes, content)
+            self.assertEqual(updater.consume_update_notes(path, update.version), ("v0.1.2", update.notes))
+            self.assertFalse(path.exists())
+            self.assertIsNone(updater.consume_update_notes(path, update.version))
+            script.unlink()
+            with patch.object(updater.subprocess, "Popen", side_effect=OSError):
+                with self.assertRaises(updater.UpdateInstallError):
+                    updater.install_update(staged, target, update=update)
+            self.assertEqual(list(folder.glob("*.json")), [])
+            self.assertEqual(list(folder.glob("*.bat")), [])
+
+    def test_invalid_notes_are_discarded_without_deleting_unrelated_files(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(tempfile, "tempdir", tmp):
+            path = Path(tmp) / "eosa-release-notes-test.json"
+            for raw in ("{", "[]", "{}", '{"version":"v1.0.0","notes":null}',
+                        '{"version":"v2.0.0","notes":"wrong version"}',
+                        '{"version":"v1.0.0","previous_version":"bad","notes":""}'):
+                path.write_text(raw)
+                self.assertIsNone(updater.consume_update_notes(path, "v1.0.0"))
+                self.assertFalse(path.exists())
+            unrelated = Path(tmp) / "private.json"
+            unrelated.write_text("{}")
+            self.assertIsNone(updater.consume_update_notes(unrelated, "v1.0.0"))
+            self.assertTrue(unrelated.exists())
+
     def test_newer_version_links_to_the_official_exe(self):
         digest = "a" * 64
         update = self.check_release(assets=[{

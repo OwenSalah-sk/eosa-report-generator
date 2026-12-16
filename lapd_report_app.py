@@ -36,7 +36,9 @@ from release_update import (
     UpdateInstallError,
     can_self_update,
     check_for_update,
+    consume_update_notes,
     download_update,
+    format_release_notes,
     ensure_writable_install_dir,
     install_update,
 )
@@ -2858,10 +2860,79 @@ def _center_main_window(root):
     binding = root.bind("<Map>", on_map, add="+")
 
 
+def _startup_notes(args):
+    flag = "--post-update-notes"
+    if "--smoke-test" in args or flag not in args:
+        return None
+    index = args.index(flag) + 1
+    return consume_update_notes(Path(args[index]), APP_VERSION) if index < len(args) else None
+
+
+def _show_release_notes(entry, previous, notes):
+    if not entry.winfo_exists():
+        return
+    root = entry.winfo_toplevel()
+    dialog = tk.Toplevel(root)
+    dialog.withdraw()
+    dialog.transient(root)
+    dialog.title(f"更新日志 · {APP_VERSION}")
+    dialog.configure(bg=CARD)
+    dialog.resizable(False, False)
+    title = f"已更新至 {APP_VERSION}" + (f"（原 {previous}）" if previous else "")
+    tk.Label(dialog, text=title, bg=CARD, fg=root.institution_palette.primary,
+             font=(FONT_CN, 16, "bold"), anchor="w").pack(fill="x", padx=24, pady=(20, 14))
+
+    def close(_event=None):
+        dialog.grab_release()
+        dialog.destroy()
+        if entry.winfo_exists():
+            entry.enter_button.focus_set()
+        return "break"
+
+    button = ttk.Button(dialog, text="我知道了", style="Institution.Enter.TButton", command=close)
+    button.pack(side="bottom", fill="x", padx=24, pady=16)
+    panel = tk.Frame(dialog, bg=BG)
+    panel.pack(fill="both", expand=True, padx=24)
+    body = tk.Text(panel, wrap="word", relief="flat", bg=BG, fg=TEXT, font=(UI_FONT, 11),
+                   padx=14, pady=10, spacing3=4, highlightthickness=0, cursor="arrow", takefocus=False)
+    bar = ttk.Scrollbar(panel, command=body.yview, style="LSPD.Vertical.TScrollbar")
+    bar.pack(side="right", fill="y")
+    body.configure(yscrollcommand=bar.set)
+    body.pack(fill="both", expand=True)
+    body.tag_configure("heading", font=(UI_FONT, 13, "bold"), foreground=root.institution_palette.primary,
+                       spacing1=6)
+    body.tag_configure("bold", font=(UI_FONT, 11, "bold"))
+    for text, tag in format_release_notes(notes):
+        body.insert("end", text, (tag,))
+    body.configure(state="disabled")
+    dialog.protocol("WM_DELETE_WINDOW", close)
+    dialog.bind("<Escape>", close)
+    dialog.bind("<Return>", close)
+
+    try:
+        (left, top, right, bottom), (x1, y1, x2, y2) = _window_bounds(root)
+    except OSError:
+        left = top = 0
+        right, bottom = root.winfo_screenwidth(), root.winfo_screenheight()
+        x1, y1 = root.winfo_rootx(), root.winfo_rooty()
+        x2, y2 = x1 + root.winfo_width(), y1 + root.winfo_height()
+    # Reserve the owner's non-client area for the native dialog frame.
+    dw, dh = x2 - x1 - root.winfo_width(), y2 - y1 - root.winfo_height()
+    width, height = min(600, right - left - dw - 32), min(480, bottom - top - dh - 32)
+    x = max(left, min(right - width - dw, (x1 + x2 - width - dw) // 2))
+    y = max(top, min(bottom - height - dh, (y1 + y2 - height - dh) // 2))
+    dialog.geometry(f"{width}x{height}+{x}+{y}")
+    dialog.deiconify()
+    dialog.update_idletasks()
+    dialog.grab_set()
+    button.focus_set()
+
+
 class ReportApp:
     def __init__(self, root: tk.Tk, *, animate_startup=False, check_updates_on_startup=False,
-                 catalog=None):
+                 catalog=None, post_update_notes=None):
         self.root = root
+        self._post_update_notes = post_update_notes
         self.catalog = catalog if catalog is not None else profiles.PublishedCatalog()
         self._check_updates_on_startup = check_updates_on_startup
         self._updating = False
@@ -2918,6 +2989,9 @@ class ReportApp:
             parent.grab_set()
         else:
             entry.place(relx=0.5, rely=0.5, anchor="center")
+            if self._post_update_notes is not None:
+                self.root.after_idle(_show_release_notes, entry, *self._post_update_notes)
+                self._post_update_notes = None
 
     def _apply_profile(self, profile, department, parent=None):
         parent = parent or self.root
@@ -3195,7 +3269,7 @@ class ReportApp:
                 except tk.TclError:
                     pass
                 try:
-                    install_update(payload)
+                    install_update(payload, update=update, previous_version=APP_VERSION)
                 except UpdateInstallError as exc:
                     close_dialog()
                     cleanup_temp_dir()
@@ -4055,7 +4129,8 @@ def main():
     resolve_fonts(root)
     smoke_test = "--smoke-test" in sys.argv
     try:
-        app = ReportApp(root, animate_startup=True, check_updates_on_startup=not smoke_test)
+        app = ReportApp(root, animate_startup=True, check_updates_on_startup=not smoke_test,
+                        post_update_notes=_startup_notes(sys.argv[1:]))
     except (OSError, ValueError) as error:
         messagebox.showerror("无法打开报告填写器", str(error), parent=root)
         root.destroy()

@@ -47,6 +47,7 @@ class AvailableUpdate:
     download_url: str
     size: Optional[int] = None
     sha256: Optional[str] = None
+    notes: str = ""
 
 
 def _version_parts(tag: str):
@@ -99,7 +100,8 @@ def check_for_update(current_version: str) -> Optional[AvailableUpdate]:
     size = raw_size if isinstance(raw_size, int) and not isinstance(raw_size, bool) and raw_size > 0 else None
     sha256 = _parse_sha256_digest(matched_asset.get("digest"))
     url = f"{RELEASE_DOWNLOAD_PREFIX}{tag}/{WINDOWS_ASSET_NAME}"
-    return AvailableUpdate(tag, url, size=size, sha256=sha256)
+    body = release.get("body")
+    return AvailableUpdate(tag, url, size=size, sha256=sha256, notes=body if isinstance(body, str) else "")
 
 
 def can_self_update() -> bool:
@@ -228,7 +230,59 @@ def _batch_escape(value: str) -> str:
     return value.replace("%", "%%")
 
 
-def _build_replace_script(staged_exe: Path, target_exe: Path) -> str:
+NOTES_PREFIX = "eosa-release-notes-"
+
+
+def consume_update_notes(path: Path, current_version: str):
+    """Only consume updater-owned names in the system temp directory, never arbitrary CLI paths."""
+    try:
+        path = Path(path)
+        if (not re.fullmatch(re.escape(NOTES_PREFIX) + r"[a-z0-9_]+\.json", path.name)
+                or path.parent != Path(tempfile.gettempdir()) or path.is_symlink() or not path.is_file()):
+            return None
+        with path.open("rb") as stream:
+            raw = stream.read(1024 * 1024 + 1)
+        path.unlink()  # Only the process that successfully removes the file may display it.
+        if len(raw) > 1024 * 1024:
+            return None
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict):
+            return None
+        version, previous, notes = data.get("version"), data.get("previous_version", ""), data.get("notes")
+        if not all(isinstance(value, str) for value in (version, previous, notes)):
+            return None
+        target = _version_parts(version)
+        if (target is None or target != _version_parts(current_version)
+                or (previous and not _version_parts(previous))):
+            return None
+        notes.encode("utf-8")  # Reject unpaired surrogates before passing text to Tcl.
+        return previous, notes
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def format_release_notes(notes: str):
+    """Yield (text, style) spans. Links are inert and no markup is executed."""
+    notes = notes.strip() or "已完成更新，该版本未附带详细更新说明。"
+    for line in notes.splitlines():
+        line = line.strip()
+        heading = re.match(r"^#{1,6}\s+", line)
+        if heading:
+            line = line[heading.end():]
+        line = re.sub(r"^[-*+]\s+", "• ", line)
+        line = re.sub(r"\[([^\[\]]+)\]\([^)]+\)", r"\1", line)
+        for i, part in enumerate(re.split(r"(\*\*[^*]+\*\*|`[^`]+`)", line)):
+            bold = i % 2 and part.startswith("**")
+            if i % 2:
+                part = part[2:-2] if bold else part[1:-1]
+            if part:
+                yield part, "heading" if heading else "bold" if bold else "body"
+        yield "\n", "body"
+
+
+def _build_replace_script(staged_exe: Path, target_exe: Path, notes_path: Optional[Path] = None) -> str:
+    notes = _batch_escape(str(notes_path)) if notes_path else ""
+    args = ' --post-update-notes "%NOTES%"' if notes else ""
     src = _batch_escape(str(staged_exe))
     src_dir = _batch_escape(str(staged_exe.parent))
     dst = _batch_escape(str(target_exe))
@@ -241,6 +295,7 @@ def _build_replace_script(staged_exe: Path, target_exe: Path) -> str:
         f'set "SRC_DIR={src_dir}"\r\n'
         f'set "DST={dst}"\r\n'
         f'set "BAK={bak}"\r\n'
+        f'set "NOTES={notes}"\r\n'
         "set /a tries=0\r\n"
         ":wait_loop\r\n"
         "set /a tries+=1\r\n"
@@ -257,16 +312,19 @@ def _build_replace_script(staged_exe: Path, target_exe: Path) -> str:
         'del /f /q "%SRC%" >nul 2>&1\r\n'
         'rd /q "%SRC_DIR%" >nul 2>&1\r\n'
         'del /f /q "%BAK%" >nul 2>&1\r\n'
-        'start "" "%DST%"\r\n'
+        f'start "" "%DST%"{args}\r\n'
+        "if errorlevel 1 goto fail\r\n"
         "goto cleanup\r\n"
         ":fail\r\n"
+        'if defined NOTES del /f /q "%NOTES%" >nul 2>&1\r\n'
         'if exist "%BAK%" if not exist "%DST%" move /y "%BAK%" "%DST%" >nul 2>&1\r\n'
         ":cleanup\r\n"
         'del /f /q "%~f0" >nul 2>&1\r\n'
     )
 
 
-def install_update(staged_exe: Path, target_exe: Optional[Path] = None) -> Path:
+def install_update(staged_exe: Path, target_exe: Optional[Path] = None, *,
+                   update: Optional[AvailableUpdate] = None, previous_version: str = "") -> Path:
     """Spawn a detached Windows helper that replaces the running EXE and relaunches it."""
     if target_exe is None and not can_self_update():
         raise UpdateInstallError("当前不是 Windows 打包程序，无法自动覆盖安装。")
@@ -276,10 +334,15 @@ def install_update(staged_exe: Path, target_exe: Optional[Path] = None) -> Path:
         raise UpdateInstallError("找不到已下载的更新文件。")
 
     target = ensure_writable_install_dir(target_exe)
-    script_body = _build_replace_script(staged, target)
-
-    script_path = None
+    script_path = notes_path = None
     try:
+        if update is not None:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix=NOTES_PREFIX,
+                                             suffix=".json", delete=False) as handle:
+                notes_path = Path(handle.name)
+                json.dump({"version": update.version, "previous_version": previous_version,
+                           "notes": update.notes}, handle, ensure_ascii=False)
+        script_body = _build_replace_script(staged, target, notes_path)
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
@@ -288,12 +351,14 @@ def install_update(staged_exe: Path, target_exe: Optional[Path] = None) -> Path:
             suffix=".bat",
             delete=False,
         ) as handle:
-            handle.write(script_body)
             script_path = Path(handle.name)
+            handle.write(script_body)
 
+        # Keep shell metacharacters in the temp directory out of cmd /c parsing.
+        special_dir = any(c in str(script_path.parent) for c in "&%!^()")
         subprocess.Popen(
-            ["cmd.exe", "/d", "/c", str(script_path)],
-            cwd=str(target.parent),
+            ["cmd.exe", "/d", "/c", script_path.name if special_dir else str(script_path)],
+            cwd=str(script_path.parent if special_dir else target.parent),
             env=_clean_pyinstaller_env(),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -301,7 +366,9 @@ def install_update(staged_exe: Path, target_exe: Optional[Path] = None) -> Path:
             close_fds=True,
             creationflags=_CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP,
         )
-    except OSError as exc:
+    except (OSError, ValueError, UpdateInstallError) as exc:
+        if notes_path is not None:
+            _unlink_quietly(notes_path)
         if script_path is not None:
             _unlink_quietly(script_path)
         raise UpdateInstallError(f"无法启动自动更新安装程序：{exc}") from exc
