@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import traceback
+import webbrowser
 from datetime import date, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
@@ -40,6 +41,7 @@ from release_update import (
     consume_update_notes,
     download_update,
     format_release_notes,
+    release_page_url,
     ensure_writable_install_dir,
     install_update,
 )
@@ -3180,7 +3182,15 @@ class ReportApp:
                 close_dialog()
                 cleanup_temp_dir()
                 restore_button(f"新版 {update.version} · 重试更新")
-                messagebox.showwarning("更新失败", payload, parent=self.root)
+                if messagebox.askyesno("更新失败", f"{payload}\n\n是否在浏览器中打开下载页手动下载？",
+                                       parent=self.root):
+                    url = release_page_url(update.version)
+                    try:
+                        opened = webbrowser.open(url)
+                    except (webbrowser.Error, OSError):
+                        opened = False
+                    if not opened:
+                        messagebox.showwarning("无法打开浏览器", f"请复制以下地址手动下载：\n{url}", parent=self.root)
                 return
 
             if self_update:

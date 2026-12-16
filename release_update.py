@@ -8,7 +8,9 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
-from http.client import HTTPException
+from http.client import HTTPException, IncompleteRead, RemoteDisconnected
+from ssl import SSLError
+from urllib.error import HTTPError, URLError
 from pathlib import Path
 from threading import Event
 from typing import Callable, Optional
@@ -64,6 +66,7 @@ def _parse_sha256_digest(digest) -> Optional[str]:
 
 def check_for_update(current_version: str) -> Optional[AvailableUpdate]:
     request = Request(LATEST_RELEASE_URL, headers={
+        "Connection": "close",
         "Accept": "application/vnd.github+json",
         "User-Agent": f"EOSA-Report-Generator/{current_version}",
     })
@@ -123,6 +126,46 @@ def ensure_writable_install_dir(target_exe: Optional[Path] = None) -> Path:
     return target
 
 
+def release_page_url(version: str) -> str:
+    base = f"https://github.com/{REPOSITORY}/releases"
+    if isinstance(version, str) and len(version) <= 64 and _version_parts(version):
+        return f"{base}/tag/{version}"
+    return f"{base}/latest"
+
+
+def _network_message(exc, attempts):
+    reason = getattr(exc, "reason", exc)
+    text = str(reason).lower()
+    if isinstance(exc, HTTPError):
+        detail = f"下载服务器返回 HTTP {exc.code}"
+    elif isinstance(reason, RemoteDisconnected) or "remote end closed" in text:
+        detail = "服务器或代理提前断开了连接"
+    elif "timed out" in text or isinstance(reason, TimeoutError):
+        detail = "连接下载服务器超时"
+    elif "ssl" in text or "certificate" in text or isinstance(reason, SSLError):
+        detail = "安全连接失败，请检查系统时间和代理证书"
+    elif "proxy" in text or "tunnel" in text:
+        detail = "代理连接失败"
+    elif isinstance(reason, ConnectionResetError) or "reset" in text:
+        detail = "网络连接被重置"
+    else:
+        detail = "下载连接中断或文件未传输完整"
+    retries = f"已自动重试 {attempts - 1} 次，仍未完成下载。" if attempts > 1 else ""
+    return (f"{detail}。{retries}\n请检查网络。如使用代理，请确认代理覆盖 github.com 和 "
+            "release-assets.githubusercontent.com。也可使用浏览器手动下载。")
+
+
+def _range_total(headers, offset, expected):
+    match = re.fullmatch(r"bytes ([0-9]+)-([0-9]+)/([0-9]+)", headers.get("Content-Range", ""))
+    if not match or any(len(n) > 20 for n in match.groups()):
+        return None
+    start, end, total = map(int, match.groups())
+    if start != offset or start > end or end != total - 1 or expected not in (None, total):
+        return None
+    length = headers.get("Content-Length")
+    return total if length is None or length == str(total - offset) else None
+
+
 def download_update(
     update: AvailableUpdate,
     dest_dir: Path,
@@ -131,81 +174,128 @@ def download_update(
     progress_cb: Optional[Callable[[int, Optional[int]], None]] = None,
     cancel_event: Optional[Event] = None,
     timeout: int = 30,
+    max_attempts: int = 3,
+    retry_delay: float = 0.8,
 ) -> Path:
     """Stream and verify the release EXE inside the app without opening a browser."""
     if not isinstance(update.download_url, str) or not update.download_url.startswith(RELEASE_DOWNLOAD_PREFIX):
         raise UpdateDownloadError("更新下载地址不受信任。")
 
     dest_dir = Path(dest_dir)
-    dest_dir.mkdir(parents=True, exist_ok=True)
     safe_version = re.sub(r"[^0-9A-Za-z._-]", "_", update.version) or "latest"
     part_path = dest_dir / f".{WINDOWS_ASSET_NAME}.{os.getpid()}.part"
     final_path = dest_dir / f"EOSA-Report-Generator-{safe_version}.exe"
 
-    request = Request(update.download_url, headers={
-        "Accept": "application/octet-stream",
-        "User-Agent": f"EOSA-Report-Generator/{current_version or 'updater'}",
-    })
+    cancel = cancel_event if cancel_event is not None else Event()
 
-    hasher = hashlib.sha256()
-    downloaded = 0
-    total_bytes = update.size
-    header_bytes = bytearray()
-
-    try:
-        if cancel_event is not None and cancel_event.is_set():
+    def check_cancel():
+        if cancel.is_set():
             raise UpdateCancelledError("已取消下载。")
 
-        with urlopen(request, timeout=timeout) as response:
-            final_url = getattr(response, "geturl", lambda: None)()
-            if isinstance(final_url, str) and not final_url.startswith("https://"):
+    downloaded = 0
+    total = update.size
+    hasher = hashlib.sha256()
+    header = bytearray()
+
+    def reset(out):
+        nonlocal downloaded, total, hasher
+        out.seek(0)
+        out.truncate()
+        downloaded = 0
+        total = update.size
+        hasher = hashlib.sha256()
+        header.clear()
+
+    def transfer(out):
+        nonlocal downloaded, total
+        check_cancel()
+        request = Request(update.download_url, headers={
+            "Accept": "application/octet-stream",
+            "Connection": "close",
+            "User-Agent": f"EOSA-Report-Generator/{current_version or 'updater'}",
+        })
+        if downloaded:
+            request.add_header("Range", f"bytes={downloaded}-")
+        try:
+            response = urlopen(request, timeout=timeout)
+        except HTTPError as exc:
+            exc.close()
+            if exc.code == 416 and downloaded:
+                return False
+            raise
+
+        with response:
+            final_url = getattr(response, "geturl", request.get_full_url)()
+            if not isinstance(final_url, str) or not final_url.startswith("https://"):
                 raise UpdateDownloadError("更新下载连接不安全，已中止下载。")
-            headers = getattr(response, "headers", None)
-            if headers is not None:
-                raw_len = headers.get("Content-Length")
-                if raw_len is not None:
-                    try:
-                        parsed_len = int(raw_len)
-                        if parsed_len > 0:
-                            total_bytes = parsed_len
-                    except ValueError:
-                        pass
+            status = getattr(response, "status", 200)
+            if status == 206 and downloaded:
+                resumed_total = _range_total(response.headers, downloaded, total)
+                if not resumed_total:
+                    return False
+                total = resumed_total
+            elif status == 416 and downloaded:
+                return False
+            elif status == 200:
+                if downloaded:
+                    reset(out)
+                length = response.headers.get("Content-Length")
+                total = update.size or (int(length) if length else None)
+                if length and int(length) != total:
+                    raise UpdateDownloadError("更新包大小与发布记录不符。")
+            else:
+                raise UpdateDownloadError("服务器返回了异常的下载范围。")
 
-            if progress_cb is not None:
-                progress_cb(0, total_bytes)
+            if progress_cb:
+                progress_cb(downloaded, total)
+            while True:
+                check_cancel()
+                chunk = response.read(DOWNLOAD_CHUNK_SIZE)
+                if not chunk:
+                    break
+                if total is not None and downloaded + len(chunk) > total:
+                    raise UpdateDownloadError("更新包大小超出预期。")
+                header.extend(chunk[:2 - len(header)])
+                out.write(chunk)
+                hasher.update(chunk)
+                downloaded += len(chunk)
+                if progress_cb:
+                    progress_cb(downloaded, total)
+            if not downloaded or (total is not None and downloaded < total):
+                raise IncompleteRead(b"")
+        return True
 
-            with open(part_path, "wb") as out:
-                while True:
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise UpdateCancelledError("已取消下载。")
-                    chunk = response.read(DOWNLOAD_CHUNK_SIZE)
-                    if not chunk:
-                        break
-                    if len(header_bytes) < 2:
-                        header_bytes.extend(chunk[:2 - len(header_bytes)])
-                    out.write(chunk)
-                    hasher.update(chunk)
-                    downloaded += len(chunk)
-                    if progress_cb is not None:
-                        progress_cb(downloaded, total_bytes)
+    try:
+        check_cancel()
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        with part_path.open("wb") as out:
+            for attempt in range(1, max(1, max_attempts) + 1):
+                try:
+                    # Only rejected ranges return False. Retry once without Range.
+                    if not transfer(out):
+                        reset(out)
+                        transfer(out)
+                    break
+                except (HTTPException, URLError, ConnectionError, TimeoutError, SSLError) as exc:
+                    check_cancel()
+                    if isinstance(exc, HTTPError) and exc.code < 500 and exc.code not in (408, 429):
+                        raise UpdateDownloadError(_network_message(exc, attempt)) from exc
+                    if attempt >= max_attempts:
+                        raise UpdateDownloadError(_network_message(exc, attempt)) from exc
+                    if cancel.wait(retry_delay * 2 ** (attempt - 1)):
+                        raise UpdateCancelledError("已取消下载。") from exc
 
-        if downloaded == 0:
-            raise UpdateDownloadError("下载的文件为空，请稍后重试。")
-        if total_bytes is not None and downloaded != total_bytes:
-            raise UpdateDownloadError("下载不完整，请检查网络后重试。")
+        check_cancel()
         if update.sha256 and hasher.hexdigest().lower() != update.sha256.lower():
             raise UpdateDownloadError("更新文件校验失败，请重试。")
-        if bytes(header_bytes) != b"MZ":
+        if header != b"MZ":
             raise UpdateDownloadError("下载的文件不是有效的 Windows 可执行程序。")
-
         os.replace(part_path, final_path)
         return final_path
-    except UpdateDownloadError:
+    except (OSError, ValueError) as exc:
+        raise UpdateDownloadError("无法保存更新包或读取下载信息，请检查磁盘空间和目录权限。") from exc
+    finally:
         _unlink_quietly(part_path)
-        raise
-    except (OSError, HTTPException, ValueError) as exc:
-        _unlink_quietly(part_path)
-        raise UpdateDownloadError(f"下载更新失败：{exc}") from exc
 
 
 def _unlink_quietly(path: Path) -> None:
