@@ -2373,7 +2373,9 @@ class PreviewPanel(tk.Frame):
     MIN_ZOOM = 1.0
     MAX_ZOOM = 2.4
     MAX_RENDER_WIDTH = 2400
+    MAX_RENDER_PIXELS = 4_000_000
     PAGE_TOP = 20
+    HINT = "与 PDF / PNG 导出同版式 · 滚轮缩放 · 按住左键拖拽"
 
     def __init__(self, parent, get_data, logo_path):
         super().__init__(parent, bg=PREVIEW_BG)
@@ -2385,7 +2387,7 @@ class PreviewPanel(tk.Frame):
         self._zoom = 1.0
         self._zoom_anchor = None
         self._render_failed = False
-        self._drag_origin = None
+        self._drag_point = None
         self._drag_active = False
         self._last_press = 0.0
         self._last_press_pos = None
@@ -2395,7 +2397,7 @@ class PreviewPanel(tk.Frame):
         bar.pack(fill=tk.X)
         tk.Label(bar, text="实时预览", font=(FONT_CN, 13, "bold"), bg=PREVIEW_BG, fg=INK).pack(side=tk.LEFT)
         tk.Label(bar, text="LIVE PREVIEW", font=(FONT_EN, 9), bg=PREVIEW_BG, fg=MUTED).pack(side=tk.LEFT, padx=(10, 0))
-        self._hint = tk.Label(bar, text="与 PDF / PNG 导出同版式 · 滚轮缩放 · 按住左键拖拽",
+        self._hint = tk.Label(bar, text=self.HINT,
                               font=(UI_FONT, 9), bg=PREVIEW_BG, fg=MUTED)
         self._hint.pack(side=tk.RIGHT)
 
@@ -2453,30 +2455,21 @@ class PreviewPanel(tk.Frame):
 
     def _pan(self, event):
         """Shift+滚轮左右平移（拖拽之外的备选）。"""
-        self._flush_render()
-        self.canvas.xview_scroll(int(-1 * (event.delta / 120)), "units")
+        units = -int(event.delta / 120)
+        if units:
+            self._flush_zoom_render()
+            self.canvas.xview_scroll(units, "units")
         return "break"
 
-    def _flush_render(self):
+    def _flush_zoom_render(self):
         """有待处理的缩放重绘就先立刻画完，否则它稍后按旧锚点把紧跟其后的平移拉回去。"""
-        if self._job is None:
+        if self._job is None or self._zoom_anchor is None:
             return
         try:
             self.after_cancel(self._job)
         except tk.TclError:
             pass
         self.render()
-
-    def _update_hint(self, failed=False):
-        if failed:
-            text = "预览刷新失败（当前显示旧画面）"
-        elif self._zoom <= self.MIN_ZOOM:
-            text = "与 PDF / PNG 导出同版式 · 滚轮缩放 · 按住左键拖拽"
-        else:
-            text = "与 PDF / PNG 导出同版式 · 滚轮缩放 · 拖拽平移 · {}%".format(
-                int(round(self._zoom * 100))
-            )
-        self._hint.configure(text=text)
 
     # 单击本身什么都不做，等指针挪出阈值才开始拖，免得抢掉“点空白处收面板”的默认行为
     def _drag_start(self, event):
@@ -2487,30 +2480,31 @@ class PreviewPanel(tk.Frame):
             # 双击复位；照旧让事件继续冒泡，点空白处收起面板的逻辑不受影响
             self._last_press = 0.0
             self._last_press_pos = None
-            self._drag_origin = None
+            self._drag_point = None
             self._drag_active = False
             self.reset_zoom()
             return
         self._last_press = now
         self._last_press_pos = (event.x, event.y)
-        self._drag_origin = (event.x, event.y)
+        self._drag_point = (event.x, event.y)
         self._drag_active = False
 
     def _drag_move(self, event):
-        if self._drag_origin is None:
+        if self._drag_point is None:
             return "break"
-        ox, oy = self._drag_origin
+        ox, oy = self._drag_point
         if not self._drag_active:
             if abs(event.x - ox) < 4 and abs(event.y - oy) < 4:
                 return "break"
-            self._flush_render()
             self._drag_active = True
             try:
                 self.canvas.configure(cursor="fleur")
             except tk.TclError:
                 self.canvas.configure(cursor="hand2")
-            self.canvas.scan_mark(ox, oy)
+        self._flush_zoom_render()
+        self.canvas.scan_mark(ox, oy)
         self.canvas.scan_dragto(event.x, event.y, gain=1)
+        self._drag_point = (event.x, event.y)
         return "break"
 
     def _drag_end(self, _event):
@@ -2520,7 +2514,7 @@ class PreviewPanel(tk.Frame):
             self._last_press = 0.0
             self._last_press_pos = None
         self._drag_active = False
-        self._drag_origin = None
+        self._drag_point = None
         return "break"
 
     def _set_zoom(self, value):
@@ -2551,21 +2545,23 @@ class PreviewPanel(tk.Frame):
 
     def render(self):
         self._job = None
+        anchor = self._zoom_anchor
+        self._zoom_anchor = None
         fit = self.canvas.winfo_width() - 40
         if fit < 320:
             return
-        width = min(self.MAX_RENDER_WIDTH, int(fit * self._zoom))
-        data = self.get_data()
+        target_width = int(fit * self._zoom)
         try:
-            img = rx.preview_image(data, self.logo_path, width)
+            img = rx.preview_image(self.get_data(), self.logo_path,
+                                   min(self.MAX_RENDER_WIDTH, target_width),
+                                   max_pixels=self.MAX_RENDER_PIXELS)
+            photo = ImageTk.PhotoImage(img)
         except Exception:
             traceback.print_exc()
             self._render_failed = True
-            self._update_hint(failed=True)
+            hint = "预览刷新失败（当前显示旧画面）" if self._photo is not None else "预览加载失败"
+            self._hint.configure(text=hint)
             return
-        self._render_failed = False
-        self._update_hint(failed=False)
-        self._photo = ImageTk.PhotoImage(img)
         canvas = self.canvas
         canvas.delete("all")
         total_w = canvas.winfo_width()
@@ -2574,22 +2570,32 @@ class PreviewPanel(tk.Frame):
         self._page_x = x
         canvas.create_rectangle(x + 6, top + 6, x + img.width + 6, top + img.height + 6,
                                 fill="#D3DAE3", outline="")
-        canvas.create_image(x, top, anchor="nw", image=self._photo)
+        canvas.create_image(x, top, anchor="nw", image=photo)
+        self._photo = photo
         # 放大后页面比画布宽，滚动区跟着放宽，拖拽才拖得动
         region_w = max(total_w, img.width + 30)
         region_h = img.height + top + 26
         canvas.configure(scrollregion=(0, 0, region_w, region_h))
         # 缩放前光标下的那一点，重绘后仍留在光标下
-        if self._zoom_anchor is not None:
-            ax, ay, (fx, fy) = self._zoom_anchor
-            self._zoom_anchor = None
+        if anchor is not None:
+            ax, ay, (fx, fy) = anchor
             canvas.xview_moveto(max(0.0, min(1.0, (x + fx * img.width - ax) / region_w)))
             canvas.yview_moveto(max(0.0, min(1.0, (top + fy * img.height - ay) / region_h)))
+        self._render_failed = False
+        hint = self.HINT
+        if img.width < target_width:
+            hint = f"预览 {img.width / fit:.0%}（已达尺寸上限）"
+        elif self._zoom > self.MIN_ZOOM:
+            hint += f" · {self._zoom:.0%}"
+        self._hint.configure(text=hint)
 
 
 # ---------------------------------------------------------------- 开场动画
 
 OPENING_LOAD_TIMEOUT = 10
+OPENING_BG = "#172229"
+# 只用程序内置的 EOSA 动画，忽略 EXE 旁的自定义资源。
+OPENING_PATH = Path(__file__).resolve().parent / "assets" / "opening_animation.png"
 
 
 def play_opening_animation(root, on_complete):
@@ -2601,8 +2607,7 @@ def play_opening_animation(root, on_complete):
 
     def load_frames():
         try:
-            path = resource_path(os.path.join("assets", "opening_animation.png"))
-            with Image.open(path) as image:
+            with Image.open(OPENING_PATH) as image:
                 first = int(image.info.get("default_image", False))
                 frame_count = getattr(image, "n_frames", 1)
                 if frame_count - first < 2:
@@ -2642,7 +2647,7 @@ def play_opening_animation(root, on_complete):
             try:
                 if photo is None:
                     photo = ImageTk.PhotoImage(frame, master=root)
-                    animation.configure(image=photo, text="")
+                    animation.configure(image=photo)
                 else:
                     photo.paste(frame)
                 timer = cover.after(duration, advance, frames)
@@ -2672,15 +2677,10 @@ def play_opening_animation(root, on_complete):
             advance(iter(frames))
 
     try:
-        cover = tk.Frame(root, bg=BG)
+        cover = tk.Frame(root, bg=OPENING_BG)
         cover.bind("<Destroy>", cleanup)
-        content = tk.Frame(cover, bg=BG)
-        content.place(relx=0.5, rely=0.5, anchor="center")
-        animation = tk.Label(content, text="正在加载开屏动画…", font=(UI_FONT, 10),
-                             bg=BG, fg=MUTED, borderwidth=0)
-        animation.pack()
-        tk.Label(content, text=APP_NAME, font=(FONT_CN, 19, "bold"), bg=BG, fg=NAVY).pack(pady=(10, 4))
-        tk.Label(content, text=APP_NAME_EN, font=(FONT_EN, 9), bg=BG, fg=MUTED).pack()
+        animation = tk.Label(cover, bg=OPENING_BG, borderwidth=0, highlightthickness=0)
+        animation.place(relx=0.5, rely=0.5, anchor="center")
         cover.place(relwidth=1, relheight=1)
         deadline = monotonic() + OPENING_LOAD_TIMEOUT
         Thread(target=load_frames, daemon=True).start()

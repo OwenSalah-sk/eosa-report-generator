@@ -14,6 +14,7 @@ import os
 import re
 import sys
 from datetime import datetime
+from math import isqrt
 from xml.sax.saxutils import escape
 
 from institution import DEFAULT, DEPARTMENT_PAIRS, INVALID_XML, validate_charge
@@ -1228,13 +1229,19 @@ def export_png(path: str, data: dict, logo_path: str = None) -> str:
     return path
 
 
-def preview_image(data: dict, logo_path: str = None, width: int = 760):
-    """按目标宽度缩放后的整页预览图（PIL Image）。"""
+def preview_image(data: dict, logo_path: str = None, width: int = 760, *, max_pixels: int | None = None):
+    """按目标宽度和可选像素上限缩放后的整页预览图（PIL Image）。"""
     from PIL import Image
 
+    if max_pixels is not None and max_pixels < 1:
+        raise ValueError("max_pixels must be positive")
     page = _build_page_image(data, logo_path)
     width = max(320, int(width))
-    height = max(1, int(page.height * width / page.width))
+    if max_pixels is not None:
+        width = min(width, max_pixels, max(1, isqrt(max_pixels * page.width // page.height)))
+    height = max(1, page.height * width // page.width)
+    if max_pixels is not None:
+        height = min(height, max_pixels // width)
     if page.width >= width * 2:
         page = page.reduce(2)          # 先整数倍缩，再做高质量插值，快且不糊
     return page.resize((width, height), Image.LANCZOS)
