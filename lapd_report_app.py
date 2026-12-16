@@ -763,7 +763,7 @@ class RoundCombo(tk.Frame):
         picked = next((i for i, (_t, val) in enumerate(rows) if (val or "") == current), 0)
         self._active = picked
         self._slots = []
-        for idx, (text, value) in enumerate(rows):
+        for idx, (text, _value) in enumerate(rows):
             top = idx * self.ROW_H
             # 整行始终是实体矩形，未激活的行填白与卡片同色；靠颜色切换高亮，
             # 这样点到文字右侧的空白也算命中该行
@@ -773,7 +773,6 @@ class RoundCombo(tk.Frame):
             label = viewport.create_text(10, top + self.ROW_H // 2, text=text, anchor="w",
                                          font=(UI_FONT, 10), fill=self.palette.primary if idx == self._active else TEXT)
             for tag in (hl, label):
-                viewport.tag_bind(tag, "<Button-1>", lambda _e, v=value: self._pick(v))
                 viewport.tag_bind(tag, "<Enter>", lambda _e, i=idx: self._set_active(i))
             self._slots.append((hl, label))
 
@@ -785,7 +784,7 @@ class RoundCombo(tk.Frame):
 
         pop.bind("<Escape>", lambda _e: self._key_escape())
         pop.bind("<MouseWheel>", wheel)
-        pop.bind("<Button-1>", self._outside_popup)
+        pop.bind("<Button-1>", self._popup_click)
         self._popup = pop
         self._popup_card = viewport
         RoundCombo._open.add(self)
@@ -801,13 +800,24 @@ class RoundCombo(tk.Frame):
         if scrollable and picked >= self.VISIBLE_ROWS:
             viewport.yview_moveto((picked - self.VISIBLE_ROWS + 1) / len(rows))
         self._previous_grab = self.grab_current()
-        if self._previous_grab is not None:
-            pop.grab_set()
+        # Windows can route clicks on an overrideredirect popup to the underlying form.
+        pop.grab_set()
 
-    def _outside_popup(self, event):
+    def _popup_click(self, event):
         popup = self._popup
-        if popup is not None and not (0 <= event.x_root - popup.winfo_rootx() < popup.winfo_width()
-                                      and 0 <= event.y_root - popup.winfo_rooty() < popup.winfo_height()):
+        if popup is None:
+            return
+        viewport = self._popup_card
+        x = event.x_root - viewport.winfo_rootx()
+        y = event.y_root - viewport.winfo_rooty()
+        if 0 <= x < viewport.winfo_width() and 0 <= y < viewport.winfo_height():
+            row = int(viewport.canvasy(y) // self.ROW_H)
+            rows = self._rows()
+            if 0 <= row < len(rows):
+                self._pick(rows[row][1])
+            return "break"
+        if not (0 <= event.x_root - popup.winfo_rootx() < popup.winfo_width()
+                and 0 <= event.y_root - popup.winfo_rooty() < popup.winfo_height()):
             self.close()
 
     def _place(self):
