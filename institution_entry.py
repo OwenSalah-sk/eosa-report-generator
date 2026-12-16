@@ -4,6 +4,7 @@ from tkinter import ttk
 from PIL import Image, ImageOps, ImageTk
 
 import institution as profiles
+from ui_motion import MotionButton
 
 
 def center_over(window, owner):
@@ -58,11 +59,11 @@ class InstitutionEntry(ttk.Frame):
         ttk.Label(body, text="默认显示部门 / Default Department", style="Institution.TLabel").pack(anchor="w")
         self.department = combo_class(body, (), tk.StringVar(master=self), width=330)
         self.department.pack(fill="x", pady=(5, 14))
-        if cancel:
-            ttk.Button(body, text="取消", style="Institution.Update.TButton", cursor="hand2",
-                       command=cancel).pack(anchor="e")
-        self.enter_button = ttk.Button(body, text="进入报告填写器 →", command=self.submit,
-                                       style="Institution.Enter.TButton", cursor="hand2")
+        self.cancel_button = MotionButton(body, "取消", cancel) if cancel else None
+        if self.cancel_button:
+            self.cancel_button.pack(anchor="e")
+        self.enter_button = MotionButton(body, "进入报告填写器 →", self.submit, variant="primary",
+                                         height=46, magnetic=True, font_spec=("Microsoft YaHei UI", 11, "bold"))
         self.enter_button.pack(fill="x", pady=(16, 0))
         self.select(self.profiles.get(current.short), department)
 
@@ -106,14 +107,9 @@ class InstitutionEntry(ttk.Frame):
                         lightcolor=palette.outline, darkcolor=palette.outline)
         for name in ("Institution.TLabel", "Institution.Title.TLabel", "Institution.Subtitle.TLabel"):
             style.configure(name, background=palette.surface)
-        style.configure("Institution.Enter.TButton", background=palette.primary)
-        style.map("Institution.Enter.TButton", background=[("pressed", palette.primary),
-                                                          ("active", palette.interaction)])
-        style.configure("Institution.Update.TButton", background=palette.surface, focuscolor=palette.primary,
-                        lightcolor=palette.outline, darkcolor=palette.outline, bordercolor=palette.outline)
-        style.map("Institution.Update.TButton", background=[("pressed", palette.selection),
-                                                           ("active", palette.workspace)],
-                  bordercolor=[("focus", palette.primary)])
+        self.enter_button.set_palette(palette)
+        if self.cancel_button:
+            self.cancel_button.set_palette(palette)
         for combo in (self.agency, self.department):
             combo._apply_palette(palette)
 

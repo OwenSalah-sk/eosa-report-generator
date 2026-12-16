@@ -82,6 +82,22 @@ check("main window opens in the center of the work area",
       and abs(x1 + x2 - left - right) <= 2 and abs(y1 + y2 - top - bottom) <= 2,
       f"work={work}, frame={frame}")
 
+ui.formats.focus_force()
+root.update()
+ui.formats.event_generate("<Right>")
+root.update()
+check("format keyboard selection and focus", ui.fmt_var.get() == "PNG" and ui.formats.focused)
+ui.formats.event_generate("<Left>")
+root.update()
+check("format returns to PDF", ui.fmt_var.get() == "PDF")
+sample = next(w for w in walk(root) if isinstance(w, app.MotionButton) and w.cget("text") == "示例")
+sample.focus_force()
+root.update()
+with patch.object(sample, "command") as invoked:
+    sample.event_generate("<space>")
+    root.update()
+    check("keyboard activates focused button once", invoked.call_count == 1 and sample.focused)
+
 # 1. 常规字段
 ui.fields["case_no"].set("DR-2026-7788")
 ui.fields["crime_type"].set("Robbery / Street")
@@ -300,6 +316,25 @@ check("suspect fields return to a single row at the default width",
       and int(ui.suspects.rows[0].charges.grid_info()["row"]) == 0)
 set_layout_width(None)
 
+# Exercise the actual background writer and its Tk completion callback.
+with tempfile.TemporaryDirectory() as output:
+    target = Path(output) / "report.txt"
+    ui.fields["case_no"].set("TEST-123")
+    ui.fmt_var.set("TXT")
+    with patch.object(app.filedialog, "asksaveasfilename", return_value=str(target)), \
+            patch.object(app.messagebox, "askyesno", return_value=False), \
+            patch.object(app.messagebox, "showerror") as error:
+        ui.export_btn.invoke()
+        check("export starts with busy feedback", ui.export_btn.mode == "loading")
+        for _ in range(250):
+            root.update()
+            if ui.export_btn.mode != "loading":
+                break
+            root.after(10)
+        check("export success restores controls", not error.called and target.is_file()
+              and ui.export_btn.mode == "success" and ui.switch_button.instate(["!disabled"]))
+    ui.fmt_var.set("PDF")
+
 # 9. 徽章和四格式导出
 check("default badge loaded in UI and preview", ui.logo_image is not None and os.path.isfile(ui.preview.logo_path))
 ui.fill_sample()
@@ -323,7 +358,7 @@ with tempfile.TemporaryDirectory() as output_dir:
     root.update()
     entry = next(widget for widget in walk(root) if isinstance(widget, app.InstitutionEntry))
     chooser = entry.winfo_toplevel()
-    labels = {widget.cget("text") for widget in walk(entry) if isinstance(widget, app.ttk.Button)}
+    labels = {widget.cget("text") for widget in walk(entry) if isinstance(widget, app.MotionButton)}
     check("release only offers institution and department selection", labels == {"取消", "进入报告填写器 →"})
     check("institution switch is centered on the main window",
           all(abs(origin() + size() / 2 - root_origin() - root_size() / 2) < 30
@@ -336,7 +371,7 @@ with tempfile.TemporaryDirectory() as output_dir:
               for widget in walk(entry)))
     entry.select(profiles.SHERIFF, None)
     check("institution selector previews sheriff colors before applying",
-          app.ttk.Style(entry).lookup("Institution.Enter.TButton", "background") == "#1B4D3E"
+          entry.enter_button.cget("bg") == "#1B4D3E"
           and ui.export_btn.cget("bg") == "#0A2A43")
     entry.select(profiles.DEFAULT, ui.dept_var.get())
     entry.submit()
@@ -442,6 +477,13 @@ with tempfile.TemporaryDirectory() as output_dir:
                   and ui.suspects.rows[0].charges.library == rx.load_penal_code(ui.catalog.common_library))
         current = ui.collect()
         palette = profile.palette
+        dark = palette is not profiles.POLICE_PALETTE
+        check(f"{profile.short} buttons and slider track header theme",
+              ui.formats.palette == palette and all(
+                  b.dark == dark and b.cget("cursor") == "hand2"
+                  and b.cget("fg") == ("#FFFFFF" if dark else palette.primary)
+                  and (b.cget("bg") != "#FFFFFF") == dark
+                  for b in (ui.update_button, ui.switch_button)))
         check(f"{profile.short} form uses institution palette", ui.header_rule.cget("bg") == palette.primary
               and ui.header_accent.cget("bg") == palette.accent and ui.export_btn.cget("bg") == palette.primary
               and ui.suspects.add_btn.cget("fg") == palette.primary)
@@ -493,6 +535,9 @@ args = ["--unknown", "--post-update-notes", f.name]
 check("smoke startup ignores release notes", app._startup_notes(args + ["--smoke-test"]) is None
       and Path(f.name).exists())
 for first in (True, False):
+    # PhotoImage handles belong to one Tcl interpreter, unlike a normal process restart.
+    app._ROUND_CACHE.clear()
+    app._CARD_CACHE.clear()
     root = tk.Tk()
     root.withdraw()
     with patch.object(app, "play_opening_animation") as animation:
@@ -525,7 +570,7 @@ for first in (True, False):
             if action == "Return":
                 modal.event_generate("<Return>")
             else:
-                next(w for w in walk(modal) if isinstance(w, app.ttk.Button)).invoke()
+                next(w for w in walk(modal) if isinstance(w, app.MotionButton)).invoke()
             root.update()
             check(f"release notes close via {action}", not modal.winfo_exists() and root.grab_current() is None)
     else:
