@@ -23,6 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import lapd_report_app as app  # noqa: E402
+from release_update import AvailableUpdate  # noqa: E402
 import report_export as rx  # noqa: E402
 import institution as profiles
 
@@ -315,6 +316,27 @@ check("suspect fields return to a single row at the default width",
       ui.left.winfo_width() == app.FORM_WIDTH
       and int(ui.suspects.rows[0].charges.grid_info()["row"]) == 0)
 set_layout_width(None)
+
+# Test the download worker, dialog teardown and opt-in browser fallback offline.
+
+for failure, consent in ((app.UpdateDownloadError("连接中断"), True),
+                         (app.UpdateDownloadError("连接中断"), False),
+                         (app.UpdateCancelledError(), False)):
+    with patch.object(app, "can_self_update", return_value=False), \
+            patch.object(app, "download_update", side_effect=failure), \
+            patch.object(app.messagebox, "askyesno", return_value=consent) as prompt, \
+            patch.object(app.webbrowser, "open", return_value=True) as browser:
+        ui._start_in_app_update(AvailableUpdate("v1.2.3", "test"))
+        for _ in range(200):
+            root.update()
+            if not ui._updating:
+                break
+            root.after(10)
+        cancelled = isinstance(failure, app.UpdateCancelledError)
+        check(f"download restores UI, cancelled={cancelled}, browser={consent}",
+              not ui._updating and ui.update_button.instate(["!disabled"])
+              and prompt.call_count == int(not cancelled) and browser.call_count == int(consent)
+              and (not consent or browser.call_args.args == (app.release_page_url("v1.2.3"),)))
 
 # Exercise the actual background writer and its Tk completion callback.
 with tempfile.TemporaryDirectory() as output:

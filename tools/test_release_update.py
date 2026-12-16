@@ -4,10 +4,11 @@ import json
 import os
 import tempfile
 import unittest
+from http.client import RemoteDisconnected
 from pathlib import Path
 from threading import Event
-from unittest.mock import patch
-from urllib.error import URLError
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError, URLError
 
 import release_update as updater
 
@@ -23,6 +24,97 @@ class _FakeBinaryResponse(io.BytesIO):
     def __exit__(self, *_exc):
         self.close()
         return False
+
+
+class RetryTest(unittest.TestCase):
+    payload = b"MZ0123456789"
+    update = updater.AvailableUpdate("v1.2.3", updater.RELEASE_DOWNLOAD_PREFIX + "v1.2.3/test.exe",
+                                     len(payload), hashlib.sha256(payload).hexdigest())
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dest = Path(tmp.name)
+
+    def interrupted(self):
+        response = _FakeBinaryResponse(self.payload, {"Content-Length": "12"})
+        response.read = Mock(side_effect=[self.payload[:4], ConnectionResetError()])
+        return response
+
+    def partial(self, start=4):
+        part = _FakeBinaryResponse(self.payload[start:], {"Content-Range": f"bytes {start}-11/12",
+                                                         "Content-Length": str(12-start)})
+        part.status = 206
+        return part
+
+    def run_success(self, *responses):
+        with patch.object(updater, "urlopen", side_effect=responses) as fetch:
+            path = updater.download_update(self.update, self.dest, retry_delay=0)
+        self.assertEqual(path.read_bytes(), self.payload)
+        self.assertEqual(list(self.dest.iterdir()), [path])
+        self.assertEqual(fetch.call_count, len(responses))
+        requests = [call.args[0] for call in fetch.call_args_list]
+        self.assertTrue(all(r.get_header("Connection") == "close" for r in requests))
+        return [r.get_header("Range") for r in requests]
+
+    def test_retry_disconnect_and_server_error(self):
+        self.assertEqual(self.run_success(RemoteDisconnected(), HTTPError("url", 503, "", {}, None),
+                                          _FakeBinaryResponse(self.payload)), [None] * 3)
+
+    def test_resume_after_reset(self):
+        self.assertEqual(self.run_success(self.interrupted(), self.partial()), [None, "bytes=4-"])
+
+    def test_early_eof_and_ignored_range_restart(self):
+        short = _FakeBinaryResponse(b"xxxx", {"Content-Length": "12"})
+        self.assertEqual(self.run_success(short, _FakeBinaryResponse(self.payload)), [None, "bytes=4-"])
+
+    def test_bad_range_restarts_even_on_last_attempt(self):
+        for reply in (self.partial(3), HTTPError("url", 416, "", {}, None)):
+            self.assertEqual(self.run_success(TimeoutError(), self.interrupted(), reply,
+                                              _FakeBinaryResponse(self.payload)),
+                             [None, None, "bytes=4-", None])
+
+    def test_exhausted_attempts_cleanup(self):
+        with patch.object(updater, "urlopen", side_effect=[self.interrupted(), URLError("timed out"),
+                                                          RemoteDisconnected()]) as fetch:
+            with self.assertRaisesRegex(updater.UpdateDownloadError, "断开.*已自动重试 2 次"):
+                updater.download_update(self.update, self.dest, retry_delay=0)
+        self.assertEqual(fetch.call_count, 3)
+        self.assertEqual(list(self.dest.iterdir()), [])
+
+    def test_integrity_and_https_errors_do_not_retry(self):
+        insecure = _FakeBinaryResponse(self.payload)
+        insecure.geturl = lambda: "http://example.org/test.exe"
+        for response in (insecure, _FakeBinaryResponse(b"MZ" + b"x" * 10),
+                         _FakeBinaryResponse(self.payload[:-1])):
+            with patch.object(updater, "urlopen", return_value=response) as fetch:
+                with self.assertRaises(updater.UpdateDownloadError):
+                    updater.download_update(self.update, self.dest, retry_delay=0)
+                fetch.assert_called_once()
+                self.assertEqual(list(self.dest.iterdir()), [])
+
+    def test_cancel_during_wait(self):
+        cancel = Event()
+
+        def interrupt(delay):
+            self.assertEqual(delay, .8)
+            cancel.set()
+            return True
+
+        with patch.object(updater, "urlopen", side_effect=[self.interrupted()]), \
+                patch.object(cancel, "wait", side_effect=interrupt):
+            with self.assertRaises(updater.UpdateCancelledError):
+                updater.download_update(self.update, self.dest, cancel_event=cancel)
+        self.assertEqual(list(self.dest.iterdir()), [])
+
+    def test_release_url_and_check_header(self):
+        base = "https://github.com/" + updater.REPOSITORY + "/releases/"
+        self.assertEqual(updater.release_page_url("v1.2.3"), base + "tag/v1.2.3")
+        for version in (None, "../evil", "v1.2.3?redirect=evil", "https://example.com"):
+            self.assertEqual(updater.release_page_url(version), base + "latest")
+        with patch.object(updater, "urlopen", return_value=io.StringIO('{"tag_name":"v1.0.0","assets":[]}')) as fetch:
+            updater.check_for_update("v1.0.0")
+        self.assertEqual(fetch.call_args.args[0].get_header("Connection"), "close")
 
 
 class ReleaseUpdateTest(unittest.TestCase):
@@ -180,7 +272,7 @@ class ReleaseUpdateTest(unittest.TestCase):
                 return_value=_FakeBinaryResponse(b"MZ1234", headers={"Content-Length": "100"}),
             ):
                 with self.assertRaises(updater.UpdateDownloadError):
-                    updater.download_update(updater.AvailableUpdate("v0.2.0", valid_url), dest)
+                    updater.download_update(updater.AvailableUpdate("v0.2.0", valid_url), dest, max_attempts=1)
             self.assertEqual(list(dest.glob("*.part")), [])
 
             # SHA-256 mismatch
