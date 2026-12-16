@@ -485,6 +485,55 @@ with tempfile.TemporaryDirectory() as output_dir:
 
 root.destroy()
 ui.catalog.close()
+# Post-update startup: defer until the opening animation completes.
+with tempfile.NamedTemporaryFile(mode="w", prefix="eosa-release-notes-", suffix=".json", delete=False) as f:
+    json.dump({"version": app.APP_VERSION, "previous_version": "v0.2.0",
+               "notes": "## 更新\n- **测试正文**\n" + "长日志\n" * 100}, f)
+args = ["--unknown", "--post-update-notes", f.name]
+check("smoke startup ignores release notes", app._startup_notes(args + ["--smoke-test"]) is None
+      and Path(f.name).exists())
+for first in (True, False):
+    root = tk.Tk()
+    root.withdraw()
+    with patch.object(app, "play_opening_animation") as animation:
+        startup = app.ReportApp(root, animate_startup=True, post_update_notes=app._startup_notes(args))
+    root.deiconify()
+    root.update()
+    check(f"no modal before entry first={first}", root.grab_current() is None)
+    animation.call_args.args[1]()
+    root.update()
+    modal = root.grab_current()
+    if first:
+        check("post-update version in modal", isinstance(modal, tk.Toplevel) and app.APP_VERSION in modal.title())
+        body = next(w for w in walk(modal) if isinstance(w, tk.Text))
+        check("read-only formatted scrollable notes", "• 测试正文" in body.get("1.0", "end")
+              and body.cget("state") == "disabled" and body.yview()[1] < 1
+              and body.tag_ranges("bold") and body.tag_ranges("heading"))
+        modal.focus_force()
+        root.update()
+        modal.event_generate("<Escape>")
+        root.update()
+        entry = next(w for w in walk(root) if isinstance(w, app.InstitutionEntry))
+        check("dismissal restores institution entry", not modal.winfo_exists() and root.grab_current() is None
+              and root.focus_get() == entry.enter_button)
+        for action in ("Return", "button"):
+            app._show_release_notes(entry, "", "")
+            root.update()
+            modal = root.grab_current()
+            modal.focus_force()
+            root.update()
+            if action == "Return":
+                modal.event_generate("<Return>")
+            else:
+                next(w for w in walk(modal) if isinstance(w, app.ttk.Button)).invoke()
+            root.update()
+            check(f"release notes close via {action}", not modal.winfo_exists() and root.grab_current() is None)
+    else:
+        check("no repeated modal on restart", modal is None and not Path(f.name).exists()
+              and not any(isinstance(w, tk.Toplevel) for w in walk(root)))
+    root.destroy()
+    startup.catalog.close()
+
 fixture.cleanup()
 print("\nOK", len(ok), "FAIL", len(bad))
 sys.exit(1 if bad else 0)
