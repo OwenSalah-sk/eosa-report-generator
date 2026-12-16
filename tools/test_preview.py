@@ -2,12 +2,34 @@
 import tkinter as tk
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PIL import Image
 
 import lapd_report_app as app
 import report_export as rx
+
+
+class MainWindowTests(unittest.TestCase):
+    def test_windows_placement_accounts_for_frame_and_taskbar(self):
+        for work, expected in (
+            ((0, 0, 1024, 728), "1008x689+0+0"),
+            ((40, 0, 1920, 1080), "1500x940+222+50"),
+        ):
+            with self.subTest(work=work):
+                root = Mock()
+                root.winfo_screenwidth.return_value = work[2]
+                root.winfo_screenheight.return_value = work[3]
+                root.winfo_ismapped.return_value = False
+                root.winfo_width.return_value = 900
+                root.winfo_height.return_value = 600
+                with patch.object(app.sys, "platform", "win32"), patch.object(
+                    app, "_window_bounds", return_value=(work, (10, 20, 926, 659))
+                ):
+                    app._center_main_window(root)
+                    root.bind.call_args.args[1](SimpleNamespace(widget=root))
+                    root.after_idle.call_args.args[0]()
+                root.geometry.assert_called_with(expected)
 
 
 class PreviewTests(unittest.TestCase):

@@ -74,9 +74,13 @@ standalone_suspects.destroy()
 
 ui = app.ReportApp(root, catalog=profiles.PublishedCatalog(catalog_path))
 root.update()
-check("main window opens in the center of the screen",
-      abs(root.winfo_x() + root.winfo_width() / 2 - root.winfo_screenwidth() / 2) <= 1
-      and abs(root.winfo_y() + root.winfo_height() / 2 - root.winfo_screenheight() / 2) <= 1)
+work, frame = app._window_bounds(root)
+left, top, right, bottom = work
+x1, y1, x2, y2 = frame
+check("main window opens in the center of the work area",
+      left <= x1 < x2 <= right and top <= y1 < y2 <= bottom
+      and abs(x1 + x2 - left - right) <= 2 and abs(y1 + y2 - top - bottom) <= 2,
+      f"work={work}, frame={frame}")
 
 # 1. 常规字段
 ui.fields["case_no"].set("DR-2026-7788")
@@ -195,13 +199,31 @@ check("blank click closes catalogue and releases focus", not charges._matches an
 
 # 7. 分栏把手连续移动，快速拖动时也按起点计算
 splitter = ui.splitter
+main = splitter.master
+
+
+def set_layout_width(width):
+    # Exercise the real panes even when the desktop caps top-level window sizes.
+    if width is not None:
+        y, height = main.winfo_y(), main.winfo_height()
+        main.pack_forget()
+        main.place(x=0, y=y, width=width, height=height)
+    else:
+        main.place_forget()
+        main.pack(fill=tk.BOTH, expand=True)
+    root.update()
+
+
+set_layout_width(1500)
+ui._size_form(app.FORM_WIDTH)
+root.update()
 start = splitter.winfo_rootx() + splitter.winfo_width() // 2
 width = ui.left.winfo_width()
 splitter.event_generate("<Button-1>", x=9, y=30, rootx=start, time=1000)
 splitter.event_generate("<B1-Motion>", x=-27, y=30, rootx=start - 36)
 splitter.event_generate("<B1-Motion>", x=-81, y=30, rootx=start - 90)
 root.update()
-check("divider drag tracks the full pointer movement", ui.left.winfo_width() == width - 90,
+check("divider drag tracks the full pointer movement", width == app.FORM_WIDTH and ui.left.winfo_width() == width - 90,
       str(ui.left.winfo_width()))
 splitter.event_generate("<B1-Motion>", x=9, y=30, rootx=start)
 splitter.event_generate("<ButtonRelease-1>", x=9, y=30, rootx=start, time=1200)
@@ -213,7 +235,8 @@ splitter.event_generate("<Button-1>", x=9, y=30, rootx=start, time=2000)
 splitter.event_generate("<B1-Motion>", x=1900, y=30, rootx=start + 1900)
 splitter.event_generate("<ButtonRelease-1>", time=2200)
 root.update()
-root.geometry("1220x760")
+set_layout_width(None)
+root.geometry(f"{min(1220, root.winfo_width())}x{root.winfo_height()}")
 root.update()
 check("preview remains wide enough when the window shrinks", ui.preview.winfo_width() >= 420,
       str(ui.preview.winfo_width()))
@@ -269,10 +292,13 @@ ui.officers.rows[1].fill("（男）", "", "")
 check("signature also preserves a name entered without choosing a gender",
       rx._first_officer(ui.collect()) == "（男）")
 
+set_layout_width(1220)
 ui._size_form(app.FORM_WIDTH)
 root.update()
 check("suspect fields return to a single row at the default width",
-      int(ui.suspects.rows[0].charges.grid_info()["row"]) == 0)
+      ui.left.winfo_width() == app.FORM_WIDTH
+      and int(ui.suspects.rows[0].charges.grid_info()["row"]) == 0)
+set_layout_width(None)
 
 # 9. 徽章和四格式导出
 check("default badge loaded in UI and preview", ui.logo_image is not None and os.path.isfile(ui.preview.logo_path))

@@ -2801,6 +2801,63 @@ def play_opening_animation(root, on_complete):
 
 # ---------------------------------------------------------------- 主程序
 
+def _window_bounds(root):
+    """Return usable desktop and outer window bounds in screen coordinates."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        work, frame = wintypes.RECT(), wintypes.RECT()
+        get_ancestor = user32.GetAncestor
+        get_ancestor.restype = wintypes.HWND
+        hwnd = get_ancestor(wintypes.HWND(root.winfo_id()), 2)  # GA_ROOT: Tk's wrapper
+        if (hwnd and user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(work), 0)  # SPI_GETWORKAREA
+                and user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(frame))):
+            return ((work.left, work.top, work.right, work.bottom),
+                    (frame.left, frame.top, frame.right, frame.bottom))
+        raise ctypes.WinError()
+
+    x, y = root.winfo_x(), root.winfo_y()
+    return ((0, 0, root.winfo_screenwidth(), root.winfo_screenheight()),
+            (x, y, x + root.winfo_width(), y + root.winfo_height()))
+
+
+def _center_main_window(root):
+    def apply(bounds, border_w=0, border_h=0):
+        left, top, right, bottom = bounds
+        available_w = right - left - border_w
+        available_h = bottom - top - border_h
+        width, height = min(1500, available_w), min(940, available_h)
+        x = left + (available_w - width) // 2
+        y = top + (available_h - height) // 2
+        root.minsize(min(1220, width), min(760, height))
+        root.geometry(f"{width}x{height}+{x}+{y}")
+
+    apply((0, 0, root.winfo_screenwidth(), root.winfo_screenheight()))
+    if sys.platform != "win32":
+        return
+
+    # The native wrapper exists only after mapping. Never recenter on restore.
+    def fit_frame():
+        try:
+            work, (x, y, right, bottom) = _window_bounds(root)
+        except OSError:
+            return  # Keep the screen-based placement if Win32 is unavailable.
+        apply(work, right - x - root.winfo_width(), bottom - y - root.winfo_height())
+
+    if root.winfo_ismapped():
+        root.after_idle(fit_frame)
+        return
+
+    def on_map(event):
+        if event.widget is root:
+            root.unbind("<Map>", binding)
+            root.after_idle(fit_frame)
+
+    binding = root.bind("<Map>", on_map, add="+")
+
+
 class ReportApp:
     def __init__(self, root: tk.Tk, *, animate_startup=False, check_updates_on_startup=False,
                  catalog=None):
@@ -2821,11 +2878,7 @@ class ReportApp:
         self.library_fallback = False
 
         self.root.title(f"{APP_NAME}  |  {APP_NAME_EN}")
-        screen_w, screen_h = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        width, height = min(1500, screen_w), min(940, screen_h)
-        x, y = (screen_w - width) // 2, (screen_h - height) // 2
-        self.root.geometry(f"{width}x{height}+{x}+{y}")
-        self.root.minsize(min(1220, width), min(760, height))
+        _center_main_window(self.root)
         self.root.configure(bg=BG)
         self.app_icon_path = resource_path(os.path.join("assets", "eosa-app.ico"))
         self._set_icon()
