@@ -4,6 +4,8 @@
 
 所有机构和部门共用内置的 EOSA 开场动画（`opening_animation.png`）。每次启动播放一次，动画 2 秒，定格 1 秒，再进入机构与部门选择页。切换部门不会重播。Windows EXE 不读取外部同名动画。加载超过 10 秒或出错时跳过动画。
 
+Windows EXE、窗口标题栏和任务栏使用随包发布的 EOSA 图标（`eosa-app.ico`）。
+
 软件从随 EXE 嵌入的 `institutions.json` 读取机构、部门、专用徽章和法条库。仓库中的这份清单是发布记录，更新通过 PR 审核。
 
 - `institutions` 列出可选机构。`short` 和 `prefix` 使用 1 至 10 位大写英文字母或数字。每个机构的 `departments` 至少有一个条目，首项为默认部门。

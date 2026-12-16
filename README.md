@@ -103,11 +103,7 @@ tools/               开发自检与截图工具
 
 ## Windows 打包
 
-安装依赖后，可双击 `打包exe.bat` 生成 Windows 可执行文件。脚本会优先使用自备的 `assets/app.ico`，其次使用内置徽章。也可手动运行以下命令。
-
-```bat
-python -m PyInstaller --noconfirm --clean --onefile --windowed --name "洛圣都警察局报告填写器" --icon "assets/lspd-brand.png" --add-data "assets;assets" --add-data "LICENSE;." --exclude-module PySide6 --exclude-module shiboken6 lapd_report_app.py
-```
+安装依赖后，可双击 `打包exe.bat` 生成公开版 Windows 可执行文件。打包脚本与 GitHub Actions 均按固定清单收录发布资源。EXE、Windows 窗口标题栏和任务栏使用内置的 `assets/eosa-app.ico` 图标。
 
 生成文件位于 `dist/`。依赖见 [requirements.txt](requirements.txt)。
 

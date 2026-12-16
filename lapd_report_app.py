@@ -2827,6 +2827,7 @@ class ReportApp:
         self.root.geometry(f"{width}x{height}+{x}+{y}")
         self.root.minsize(min(1220, width), min(760, height))
         self.root.configure(bg=BG)
+        self.app_icon_path = resource_path(os.path.join("assets", "eosa-app.ico"))
         self._set_icon()
         self._init_style()
         if animate_startup:
@@ -3167,8 +3168,10 @@ class ReportApp:
     ICON_SIZES = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
 
     def _set_icon(self):
-        """窗口 / 任务栏图标：优先用打包好的 app.ico，缺了就地从 logo 生成一份。"""
-        ico = resource_path(os.path.join("assets", "app.ico"))
+        """从打包的应用图标设置任务栏、主窗口和子窗口。"""
+        ico = self.app_icon_path
+        if not os.path.isfile(ico):
+            ico = resource_path(os.path.join("assets", "app.ico"))
         if not os.path.isfile(ico):
             ico = self._build_icon_ico()
         if not ico:
