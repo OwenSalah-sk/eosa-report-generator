@@ -36,7 +36,10 @@ jobs:
       - name: Package standalone EXE
         run: >-
           python -m PyInstaller --noconfirm --clean --onefile --windowed
-          --name "$env:APP_NAME" --add-data "assets:assets" --add-data "LICENSE:."
+          --name "$env:APP_NAME" --add-data "LICENSE:."
+          --add-data "assets/institutions.json:assets" --add-data "assets/default_penal_code.json:assets"
+          --add-data "assets/lspd-brand.png:assets"
+          --add-data "assets/opening_animation.png:assets"
           --icon "assets/lspd-brand.png"
           --exclude-module PySide6 --exclude-module shiboken6 lapd_report_app.py
 
@@ -44,7 +47,7 @@ jobs:
         run: |
           $archive = pyi-archive_viewer -l "dist/$env:APP_NAME.exe"
           if ($LASTEXITCODE -ne 0) { throw "Could not inspect the packaged EXE." }
-          foreach ($resource in @('lspd-brand.png', 'default_penal_code.json', 'opening_animation.png')) {
+          foreach ($resource in @('institutions.json', 'lspd-brand.png', 'default_penal_code.json', 'opening_animation.png')) {
             $pattern = 'assets[\\/]+' + [regex]::Escape($resource)
             if (-not ($archive | Select-String -Pattern $pattern -Quiet)) {
               throw "Missing packaged resource: $resource"

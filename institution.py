@@ -1,17 +1,13 @@
 import json
-import os
 import re
-from contextlib import ExitStack, contextmanager
-from dataclasses import asdict, dataclass
+from base64 import b64decode
+from dataclasses import dataclass
 from hashlib import sha256
-from io import BytesIO
 from pathlib import Path
-from tempfile import NamedTemporaryFile
-
-from PIL import Image, ImageOps
+from tempfile import TemporaryDirectory
 
 
-PROFILE_DIR = Path.home() / ".lapd-report-filler"
+BUNDLED_ASSETS = Path(__file__).resolve().with_name("assets")
 DEPARTMENT_PAIRS = [
     ("中央行动局", "Central Bureau"),
     ("西部行动局", "West Bureau"),
@@ -43,6 +39,8 @@ class Institution:
         for value in (self.name_cn, self.name_en, *self.departments):
             if not isinstance(value, str) or not value.strip() or not value.isprintable():
                 raise ValueError("请完整填写机构名称和部门。")
+        if len(set(self.departments)) != len(self.departments):
+            raise ValueError("同一机构的部门名称不能重复。")
         if len(self.name_cn) > 24 or len(self.name_en) > 64:
             raise ValueError("中文名称最多 24 个字符，英文名称最多 64 个字符。")
         object.__setattr__(self, "departments", tuple(self.departments))
@@ -66,118 +64,48 @@ SHERIFF = Institution("LSSD", "洛圣都县警局", "Los Santos County Sheriff's
                        ("巡逻部 Patrol Division", "侦查部 Detective Division", "羁押部 Custody Division"))
 
 
-def load_profiles(*, damaged=None):
-    profiles = {item.short: item for item in (DEFAULT, SHERIFF)}
-    for path in sorted(PROFILE_DIR.glob("profile-*.json")):
-        match = re.fullmatch(r"profile-([A-Z0-9]{1,10})\.json", path.name)
-        if not match:
-            continue
+def _catalog_resource_names(institutions):
+    return {name for profile in institutions for name in (profile.logo, profile.library)
+            if name and name != "builtin"}
+
+
+class PublishedCatalog:
+    common_library = BUNDLED_ASSETS / "default_penal_code.json"
+
+    def __init__(self, path=BUNDLED_ASSETS / "institutions.json"):
         try:
-            content = path.read_bytes()
-        except OSError:
-            continue
-        short = match.group(1)
-        try:
-            profile = Institution(**json.loads(content.decode("utf-8-sig")))
-            if profile.short != short:
-                raise ValueError("机构简称与文件名不匹配。")
-        except (ValueError, TypeError, RecursionError):
-            if damaged is not None:
-                damaged[short] = content
-            continue
-        profiles[short] = profile
-    return profiles
+            raw = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+            if not isinstance(raw, dict) or raw.get("version") != 1 or not isinstance(raw.get("institutions"), list):
+                raise ValueError("发布资源格式错误。")
+            rows = [Institution(**item) for item in raw["institutions"]]
+            self._profiles = {profile.short: profile for profile in rows}
+            if not rows or len(rows) != len(self._profiles):
+                raise ValueError("发布清单须包含至少一个机构，且简称不能重复。")
+            resources = raw.get("resources", {})
+            if not isinstance(resources, dict) or set(resources) != _catalog_resource_names(rows):
+                raise ValueError("发布资源与机构清单不匹配。")
+            contents = {name: b64decode(value, validate=True) for name, value in resources.items()}
+            if any(sha256(content).hexdigest() != Path(name).stem for name, content in contents.items()):
+                raise ValueError("发布资源校验失败。")
+        except (OSError, TypeError, ValueError, RecursionError) as error:
+            raise ValueError(f"无法加载已发布的机构清单：{error}") from error
+        self._temporary_assets = TemporaryDirectory(prefix="lspd-published-") if contents else None
+        self._assets = {}
+        if self._temporary_assets:
+            for name, content in contents.items():
+                target = Path(self._temporary_assets.name) / name
+                target.write_bytes(content)
+                self._assets[name] = target
 
+    def load(self):
+        return self._profiles.copy()
 
-def _store(filename, content):
-    PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-    temp = NamedTemporaryFile(dir=PROFILE_DIR, delete=False)
-    try:
-        with temp:
-            temp.write(content)
-        os.replace(temp.name, PROFILE_DIR / filename)
-    finally:
-        Path(temp.name).unlink(missing_ok=True)
-    return filename
+    def asset(self, name):
+        return self._assets.get(name)
 
-
-class ProfileConflict(ValueError):
-    pass
-
-
-@contextmanager
-def profile_lock(*, read_only=False):
-    path = PROFILE_DIR / ".profiles.lock"
-    if read_only:
-        try:
-            handle = path.open("rb")
-        except FileNotFoundError:
-            yield
-            return
-    else:
-        PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-        handle = path.open("a+b")
-    with handle as lock:
-        try:
-            if os.name == "nt":
-                import msvcrt
-                lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBRLCK if read_only else msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                mode = fcntl.LOCK_SH if read_only else fcntl.LOCK_EX
-                fcntl.flock(lock, mode | fcntl.LOCK_NB)
-        except (BlockingIOError, PermissionError) as error:
-            raise ProfileConflict("其他窗口正在使用机构配置，请稍后重试。") from error
-        yield
-
-
-def save_profile(profile, original=None, *, recover=None, pending=None):
-    content = json.dumps(asdict(profile), ensure_ascii=False, indent=2).encode()
-    filename = f"profile-{profile.short}.json"
-    with profile_lock():
-        damaged = {}
-        current = load_profiles(damaged=damaged).get(profile.short)
-        if recover is not None:
-            if damaged.get(profile.short) != recover:
-                raise ProfileConflict("原配置已变化，请重新确认后再重建。")
-            with NamedTemporaryFile(dir=PROFILE_DIR, prefix=filename + ".", suffix=".bak", delete=False) as backup:
-                backup.write(recover)
-        elif profile.short in damaged:
-            raise ProfileConflict("此机构的配置已损坏，请确认备份后重建。")
-        elif original is None and (current is not None or (PROFILE_DIR / filename).exists()):
-            raise ProfileConflict("机构简称已存在，请更换简称或编辑已有机构。")
-        elif original is not None and current != original:
-            raise ProfileConflict("此机构已在其他窗口更改。请关闭编辑窗口，重新打开最新配置后再修改。")
-        with ExitStack() as rollback:
-            for asset in (profile.logo, profile.library):
-                if not pending or asset not in pending:
-                    continue
-                payload = pending[asset]
-                if asset != sha256(payload).hexdigest() + Path(asset).suffix:
-                    raise ValueError("导入资源与文件名不匹配。")
-                target = PROFILE_DIR / asset
-                if target.exists():
-                    previous = target.read_bytes()
-                    if previous == payload:
-                        continue
-                    rollback.callback(_store, asset, previous)
-                else:
-                    rollback.callback(target.unlink, missing_ok=True)
-                _store(asset, payload)
-            _store(filename, content)
-            rollback.pop_all()
-
-
-def prepare_logo(path):
-    with Image.open(path, formats=("JPEG", "PNG", "WEBP")) as image:
-        if image.width * image.height > 25_000_000:
-            raise ValueError("图片过大，请使用 2500 万像素以内的图片。")
-        logo = ImageOps.pad(ImageOps.exif_transpose(image).convert("RGBA"), (800, 800))
-    buffer = BytesIO()
-    logo.save(buffer, "PNG")
-    content = buffer.getvalue()
-    return sha256(content).hexdigest() + ".png", content
+    def close(self):
+        if self._temporary_assets is not None:
+            self._temporary_assets.cleanup()
 
 
 INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
