@@ -27,6 +27,7 @@ from tkinter import filedialog, messagebox, ttk
 from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageTk
 
 import institution as profiles
+from ui_motion import MotionButton, SegmentedSwitch
 from institution_entry import InstitutionEntry, center_over, logo_path
 import report_export as rx
 from release_update import (
@@ -79,6 +80,8 @@ def institution_palette(widget):
 
 
 def apply_surface_palette(widget, palette):
+    if isinstance(widget, (MotionButton, SegmentedSwitch)):
+        return
     if not isinstance(widget, (tk.Frame, tk.Canvas, tk.Label, tk.Entry, tk.Text, tk.Button, tk.Radiobutton)):
         return
     if not hasattr(widget, "_surface_colors"):
@@ -961,67 +964,6 @@ class RoundCombo(tk.Frame):
         self.var.set(value if value else "")
 
 
-# ---------------------------------------------------------------- 颜色与悬停
-
-def _hex_rgb(value: str):
-    value = value.lstrip("#")
-    return tuple(int(value[i:i + 2], 16) for i in (0, 2, 4))
-
-
-def _mix(c1: str, c2: str, t: float) -> str:
-    a, b = _hex_rgb(c1), _hex_rgb(c2)
-    return "#%02x%02x%02x" % tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
-
-
-def bind_hover_reveal(container, button, target="#94A2B4", steps=5, delay=18):
-    """删除按钮默认与卡片同色（不可见），指针进入该行时淡入。"""
-    base = container.cget("bg")
-    seq = [_mix(base, target, i / steps) for i in range(steps + 1)]
-    state = {"i": 0, "fade": None, "hide": None}
-    button.configure(fg=seq[0], activeforeground="#B4543C")
-
-    def cancel(key):
-        job = state.get(key)
-        if job:
-            try:
-                container.after_cancel(job)
-            except tk.TclError:
-                pass
-            state[key] = None
-
-    def fade_to(target_idx):
-        cancel("fade")
-
-        def tick():
-            state["fade"] = None
-            if state["i"] == target_idx:
-                return
-            state["i"] += 1 if target_idx > state["i"] else -1
-            try:
-                button.configure(fg=seq[state["i"]])
-                state["fade"] = container.after(delay, tick)
-            except tk.TclError:
-                pass
-
-        state["fade"] = container.after(0, tick)
-
-    def on_enter(_event=None):
-        cancel("hide")
-        fade_to(steps)
-
-    def on_leave(_event=None):
-        cancel("hide")
-        state["hide"] = container.after(70, lambda: fade_to(0))
-
-    def bind_all(widget):
-        widget.bind("<Enter>", on_enter, add="+")
-        widget.bind("<Leave>", on_leave, add="+")
-        for child in widget.winfo_children():
-            bind_all(child)
-
-    bind_all(container)
-
-
 # ---------------------------------------------------------------- 带搜索的下拉
 
 class SearchCombo(tk.Frame):
@@ -1292,13 +1234,12 @@ class CalendarPopup(tk.Toplevel):
 
         head = tk.Frame(body, bg=surface, padx=8, pady=6)
         head.pack(fill=tk.X)
-        nav = dict(bg=surface, fg=self.palette.primary, font=(UI_FONT, 10, "bold"), bd=0, relief=tk.FLAT,
-                   activebackground=self.palette.tint, cursor="hand2", padx=6)
-        tk.Button(head, text="‹", command=lambda: self._shift(-1), **nav).pack(side=tk.LEFT)
+        nav = dict(width=30, height=26, radius=6, variant="ghost", font_spec=(UI_FONT, 13, "bold"))
+        MotionButton(head, text="‹", command=lambda: self._shift(-1), **nav).pack(side=tk.LEFT)
         self.title_var = tk.StringVar()
         tk.Label(head, textvariable=self.title_var, bg=surface, fg=self.palette.primary,
                  font=(UI_FONT, 10, "bold"), width=12).pack(side=tk.LEFT, expand=True)
-        tk.Button(head, text="›", command=lambda: self._shift(1), **nav).pack(side=tk.RIGHT)
+        MotionButton(head, text="›", command=lambda: self._shift(1), **nav).pack(side=tk.RIGHT)
 
         grid = tk.Frame(body, bg=surface, padx=8)
         grid.pack(pady=(0, 6))
@@ -1319,12 +1260,7 @@ class CalendarPopup(tk.Toplevel):
 
         foot = tk.Frame(body, bg=surface, padx=8)
         foot.pack(fill=tk.X, pady=(0, 8))
-        today_btn = tk.Label(foot, text="今天", bg=self.palette.tint, fg=self.palette.primary,
-                             font=(UI_FONT, 9, "bold"), padx=10, pady=3, cursor="hand2")
-        today_btn.pack(side=tk.LEFT)
-        today_btn.bind("<Button-1>", lambda _e: self._pick_today())
-        today_btn.bind("<Enter>", lambda _e: today_btn.configure(bg="#DCE4EE"))
-        today_btn.bind("<Leave>", lambda _e: today_btn.configure(bg=self.palette.tint))
+        MotionButton(foot, "今天", self._pick_today, width=58, height=26, radius=6).pack(side=tk.LEFT)
         tk.Label(foot, text=date.today().strftime("%Y/%m/%d"), bg=surface, fg=MUTED,
                  font=(FONT_EN, 9)).pack(side=tk.RIGHT)
 
@@ -1476,25 +1412,24 @@ class DateField(tk.Frame):
         row.pack(fill=tk.X)
 
         self.date_input = RoundInput(row, hint="MM/DD/YYYY", on_change=self._on_date_changed, width=150)
-        self.date_input.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        row.columnconfigure(0, weight=1)
+        self.date_input.grid(row=0, column=0, sticky="ew")
 
-        self.cal_btn = tk.Button(
-            row, bg=CARD, bd=0, relief=tk.FLAT, cursor="hand2", padx=4, pady=2,
-            command=self.open_calendar,
-        )
-        self.cal_btn.pack(side=tk.LEFT, padx=(8, 0))
+        self.cal_btn = MotionButton(row, command=self.open_calendar, variant="ghost",
+                                    width=30, height=28, radius=6)
+        self.cal_btn.grid(row=0, column=1, padx=3)
         self._apply_palette(institution_palette(self))
 
         if with_time:
             self.time_input = RoundInput(row, hint="HH:MM", on_change=self._notify, width=86)
-            self.time_input.pack(side=tk.LEFT, padx=(8, 0))
+            self.time_input.grid(row=0, column=2)
 
         self.caption = tk.Label(self, text="MM/DD/YYYY   ——", font=(UI_FONT, 9), bg=bg, fg=MUTED, anchor="w")
         self.caption.pack(fill=tk.X, pady=(4, 0))
         self.sync_caption()
 
     def _apply_palette(self, palette):
-        self.cal_btn.configure(image=get_calendar_icon(self, palette), activebackground=palette.tint)
+        self.cal_btn.configure(image=get_calendar_icon(self, palette))
 
     # -- 日历
     def open_calendar(self):
@@ -2102,10 +2037,8 @@ class SuspectRow(tk.Frame):
         dob_box.grid(row=0, column=3, sticky="ew", padx=(0, 8))
         self.dob = RoundInput(dob_box, hint="MM/DD/YYYY", on_change=on_change, width=128)
         self.dob.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self.cal_btn = tk.Button(
-            dob_box, bg=CARD, bd=0, relief=tk.FLAT, cursor="hand2", padx=2, pady=0,
-            command=self.open_calendar,
-        )
+        self.cal_btn = MotionButton(dob_box, command=self.open_calendar, variant="ghost",
+                                    width=24, height=28, radius=6)
         self.cal_btn.pack(side=tk.LEFT, padx=(4, 0))
         self._apply_palette(institution_palette(self))
         self.dob.widget.bind("<FocusOut>", self._dob_changed, add="+")
@@ -2113,17 +2046,13 @@ class SuspectRow(tk.Frame):
         self.charges = ChargeField(self, on_change=on_change, width=160, library=library)
         self.charges.grid(row=0, column=4, sticky="ew", padx=(0, 8))
 
-        self.remove_btn = tk.Button(
-            self, text="×", font=(UI_FONT, 11), bg=CARD, fg=MUTED, bd=0, relief=tk.FLAT,
-            activebackground="#FBEEEE", activeforeground="#B4543C", cursor="hand2",
-            padx=6, command=lambda: on_remove(self),
-        )
+        self.remove_btn = MotionButton(self, "×", lambda: on_remove(self), variant="ghost",
+                                       width=24, height=26, radius=6, reveal=True, font_spec=(UI_FONT, 12))
         self.remove_btn.grid(row=0, column=5, sticky="e")
-        bind_hover_reveal(self, self.remove_btn)
         self.bind("<Configure>", self._reflow)
 
     def _apply_palette(self, palette):
-        self.cal_btn.configure(image=get_calendar_icon(self, palette), activebackground=palette.tint)
+        self.cal_btn.configure(image=get_calendar_icon(self, palette))
 
     def _reflow(self, event):
         dob_box = self.dob.master
@@ -2189,15 +2118,10 @@ class SuspectRow(tk.Frame):
         self.charges.set(charges)
 
 
-class AddRowButton(tk.Button):
+class AddRowButton(MotionButton):
     def __init__(self, parent, text, command):
-        super().__init__(parent, text=text, command=command, font=(UI_FONT, 10, "bold"),
-                         bd=0, relief=tk.FLAT, cursor="hand2", padx=12, pady=4)
-        self._apply_palette(institution_palette(self))
-
-    def _apply_palette(self, palette):
-        active = "#DCE6F0" if palette is profiles.POLICE_PALETTE else palette.selection
-        self.configure(bg=palette.tint, fg=palette.primary, activebackground=active)
+        super().__init__(parent, text, command, variant="tinted", width=116, height=32,
+                         font_spec=(UI_FONT, 10, "bold"))
 
 
 class SuspectsEditor(tk.Frame):
@@ -2291,13 +2215,9 @@ class PersonRow(tk.Frame):
         self.serial = RoundInput(self, hint="警员编号 Serial#", on_change=on_change, width=140)
         self.serial.grid(row=0, column=2, sticky="ew", padx=(0, 8))
 
-        self.remove_btn = tk.Button(
-            self, text="×", font=(UI_FONT, 11), bg=CARD, fg=MUTED, bd=0, relief=tk.FLAT,
-            activebackground="#FBEEEE", activeforeground="#B4543C", cursor="hand2",
-            padx=6, command=lambda: on_remove(self),
-        )
+        self.remove_btn = MotionButton(self, "×", lambda: on_remove(self), variant="ghost",
+                                       width=24, height=26, radius=6, reveal=True, font_spec=(UI_FONT, 12))
         self.remove_btn.grid(row=0, column=3, sticky="e")
-        bind_hover_reveal(self, self.remove_btn)
 
     def data(self):
         name = self.name.get()
@@ -2398,13 +2318,9 @@ class PartyRow(tk.Frame):
                               width=106, hint="性别", clear_label="清空 clear")
         self.sex.grid(row=0, column=2, sticky="ew", padx=(0, 8))
 
-        self.remove_btn = tk.Button(
-            self, text="×", font=(UI_FONT, 11), bg=CARD, fg=MUTED, bd=0, relief=tk.FLAT,
-            activebackground="#FBEEEE", activeforeground="#B4543C", cursor="hand2",
-            padx=6, command=lambda: on_remove(self),
-        )
+        self.remove_btn = MotionButton(self, "×", lambda: on_remove(self), variant="ghost",
+                                       width=24, height=26, radius=6, reveal=True, font_spec=(UI_FONT, 12))
         self.remove_btn.grid(row=0, column=3, sticky="e")
-        bind_hover_reveal(self, self.remove_btn)
 
     def data(self):
         name = self.name.get()
@@ -2486,7 +2402,7 @@ class PreviewPanel(tk.Frame):
     MAX_RENDER_WIDTH = 2400
     MAX_RENDER_PIXELS = 4_000_000
     PAGE_TOP = 20
-    HINT = "与 PDF / PNG 导出同版式 · 滚轮缩放 · 按住左键拖拽"
+    HINT = "滚轮缩放 · 左键拖拽"
 
     def __init__(self, parent, get_data, logo_path):
         super().__init__(parent, bg=PREVIEW_BG)
@@ -2510,7 +2426,8 @@ class PreviewPanel(tk.Frame):
         tk.Label(bar, text="LIVE PREVIEW", font=(FONT_EN, 9), bg=PREVIEW_BG, fg=MUTED).pack(side=tk.LEFT, padx=(10, 0))
         self._hint = tk.Label(bar, text=self.HINT,
                               font=(UI_FONT, 9), bg=PREVIEW_BG, fg=MUTED)
-        self._hint.pack(side=tk.RIGHT)
+        self._hint.pack(side=tk.RIGHT, fill=tk.X, expand=True)
+        self._hint.configure(anchor="e")
 
         holder = tk.Frame(self, bg=PREVIEW_BG)
         holder.pack(fill=tk.BOTH, expand=True, padx=(18, 0), pady=(0, 16))
@@ -2697,7 +2614,7 @@ class PreviewPanel(tk.Frame):
         if img.width < target_width:
             hint = f"预览 {img.width / fit:.0%}（已达尺寸上限）"
         elif self._zoom > self.MIN_ZOOM:
-            hint += f" · {self._zoom:.0%}"
+            hint = f"{self._zoom:.0%} · {self.HINT}"
         self._hint.configure(text=hint)
 
 
@@ -2889,7 +2806,7 @@ def _show_release_notes(entry, previous, notes):
             entry.enter_button.focus_set()
         return "break"
 
-    button = ttk.Button(dialog, text="我知道了", style="Institution.Enter.TButton", command=close)
+    button = MotionButton(dialog, "我知道了", close, variant="primary", height=40)
     button.pack(side="bottom", fill="x", padx=24, pady=16)
     panel = tk.Frame(dialog, bg=BG)
     panel.pack(fill="both", expand=True, padx=24)
@@ -3061,7 +2978,8 @@ class ReportApp:
     def _check_for_updates(self, *, automatic=False):
         if self._updating or self.update_button.instate(["disabled"]):
             return
-        self.update_button.configure(state=tk.DISABLED, text="检查中…", cursor="")
+        self.update_button.configure(state=tk.DISABLED)
+        self.update_button.set_mode("loading", "检查中…")
         results = SimpleQueue()
 
         def fetch():
@@ -3079,7 +2997,8 @@ class ReportApp:
                 self.root.after(100, finish)
                 return
 
-            self.update_button.configure(state=tk.NORMAL, text="检查更新", cursor="hand2")
+            self.update_button.set_mode("idle")
+            self.update_button.configure(state=tk.NORMAL, text="检查更新")
             if isinstance(update, UpdateCheckError):
                 if not automatic:
                     messagebox.showwarning("检查更新", "暂时无法检查更新，请稍后再试。", parent=self.root)
@@ -3089,6 +3008,7 @@ class ReportApp:
                         "检查更新", f"当前版本 {APP_VERSION}，暂无可下载的更新。", parent=self.root,
                     )
             else:
+                self.update_button.set_mode("notice")
                 self.update_button.configure(
                     text=f"新版 {update.version} · 更新",
                     command=lambda u=update: self._start_in_app_update(u),
@@ -3104,7 +3024,7 @@ class ReportApp:
         self.root.after(100, finish)
 
     def _start_in_app_update(self, update):
-        if self._updating:
+        if self._updating or self.export_btn.instate(["disabled"]):
             return
         self_update = can_self_update()
         if self_update:
@@ -3119,7 +3039,8 @@ class ReportApp:
             dest_dir = downloads if downloads.is_dir() else Path.cwd()
 
         self._updating = True
-        self.update_button.configure(state=tk.DISABLED, text="下载更新中…", cursor="")
+        self.update_button.configure(state=tk.DISABLED)
+        self.update_button.set_mode("loading", "下载更新中…")
 
         dialog = tk.Toplevel(self.root)
         dialog.title(f"下载更新 {update.version}")
@@ -3136,7 +3057,7 @@ class ReportApp:
         ).pack(fill=tk.X)
         status_var = tk.StringVar(value="正在连接更新服务器…")
         tk.Label(
-            body, textvariable=status_var,
+            body, textvariable=status_var, width=42,
             font=(UI_FONT, 10), bg=CARD, fg=MUTED, anchor="w",
         ).pack(fill=tk.X, pady=(8, 12))
 
@@ -3155,7 +3076,7 @@ class ReportApp:
 
         footer = tk.Frame(body, bg=CARD)
         footer.pack(fill=tk.X, pady=(16, 0))
-        cancel_btn = ttk.Button(footer, text="取消", style="Update.TButton", command=request_cancel)
+        cancel_btn = MotionButton(footer, "取消", request_cancel)
         cancel_btn.pack(side=tk.RIGHT)
         dialog.protocol("WM_DELETE_WINDOW", request_cancel)
 
@@ -3205,6 +3126,7 @@ class ReportApp:
 
         def restore_button(label):
             self._updating = False
+            self.update_button.set_mode("notice")
             self.update_button.configure(
                 state=tk.NORMAL,
                 text=label,
@@ -3353,22 +3275,6 @@ class ReportApp:
             style.theme_use("clam")
         except tk.TclError:
             pass
-        style.configure("Enter.TButton", font=(UI_FONT, 11, "bold"), background=palette.primary,
-                        foreground=CARD, padding=(16, 10), borderwidth=0, focuscolor=CARD)
-        style.map("Enter.TButton", background=[("pressed", palette.primary), ("active", palette.interaction)])
-        style.configure(
-            "Update.TButton",
-            font=(UI_FONT, 10), padding=(14, 5), width=-12,
-            foreground=TEXT, background=CARD, bordercolor=BORDER,
-            lightcolor=BORDER, darkcolor=BORDER, borderwidth=1,
-            relief=tk.SOLID, focuscolor=palette.primary,
-        )
-        style.map(
-            "Update.TButton",
-            background=[("disabled", BG), ("pressed", PREVIEW_BG), ("active", BG)],
-            foreground=[("disabled", MUTED)],
-            bordercolor=[("focus", "!disabled", palette.primary)],
-        )
         style.configure("Institution.Card.TFrame", background=CARD, bordercolor=BORDER,
                         lightcolor=BORDER, darkcolor=BORDER, borderwidth=1, relief=tk.SOLID)
         style.configure("Institution.Badge.TFrame", background=BG)
@@ -3414,7 +3320,7 @@ class ReportApp:
 
         right = tk.Frame(inner, bg=CARD)
         right.pack(side=tk.RIGHT)
-        self.version_label = tk.Label(right, font=(FONT_EN, 10), bg=CARD, fg=self.profile.palette.primary)
+        self.version_label = tk.Label(right, font=("Consolas", 10), anchor="e", bg=CARD, fg=self.profile.palette.primary)
         self.version_label.pack(anchor="e")
         self._refresh_header()
         formats = tk.Label(right, text="PDF / PNG / TXT / DOCX", font=(UI_FONT, 9), bg=CARD, fg=MUTED)
@@ -3424,13 +3330,10 @@ class ReportApp:
         self.header_frames = (header, inner, titles, right)
         self.header_details = (self.title_en, formats, credits)
 
-        self.update_button = ttk.Button(
-            inner, text="检查更新", style="Update.TButton",
-            cursor="hand2", command=self._check_for_updates,
-        )
+        self.update_button = MotionButton(inner, "检查更新", self._check_for_updates, width=166)
         self.update_button.pack(side=tk.RIGHT, padx=(0, 12))
-        ttk.Button(inner, text="切换机构 / 部门", style="Update.TButton",
-                   command=self._show_entry).pack(side=tk.RIGHT, padx=(0, 12))
+        self.switch_button = MotionButton(inner, "切换机构 / 部门", self._show_entry, width=134)
+        self.switch_button.pack(side=tk.RIGHT, padx=(0, 10))
         titles.pack(side=tk.LEFT)
 
         self.header_rule = tk.Frame(self.root, height=2)
@@ -3537,7 +3440,7 @@ class ReportApp:
         clicked = event.widget
         for row in self.suspects.rows:
             row.charges._outside_click(event)
-        if isinstance(clicked, (tk.Entry, tk.Text, ttk.Entry)):
+        if isinstance(clicked, (tk.Entry, tk.Text, ttk.Entry, MotionButton, SegmentedSwitch)):
             return
         # 沿祖先链判断：下拉框里的文字 Label 挂在 Canvas 上，只看 master 会漏
         widget = clicked
@@ -3764,40 +3667,17 @@ class ReportApp:
         tk.Label(left, text="导出格式", font=(UI_FONT, 10), bg=CARD, fg=MUTED).pack(side=tk.LEFT, padx=(0, 10))
 
         self.fmt_var = tk.StringVar(value="PDF")
-        self.fmt_buttons = []
-        for fmt in ("PDF", "PNG", "TXT", "DOCX"):
-            btn = tk.Radiobutton(
-                left, text=fmt, value=fmt, variable=self.fmt_var, indicatoron=0,
-                font=(UI_FONT, 10, "bold"), bd=0, relief=tk.FLAT, highlightthickness=1,
-                cursor="hand2", padx=12, pady=5, command=self._sync_format_styles,
-            )
-            btn.pack(side=tk.LEFT, padx=(0, 6))
-            self.fmt_buttons.append((btn, fmt))
-            btn.bind("<Enter>", lambda _e, f=fmt: self._hover_fmt(f, True))
-            btn.bind("<Leave>", lambda _e, f=fmt: self._hover_fmt(f, False))
+        self.formats = SegmentedSwitch(left, ("PDF", "PNG", "TXT", "DOCX"), self.fmt_var)
+        self.formats.pack(side=tk.LEFT)
 
         right = tk.Frame(inner, bg=CARD)
         right.pack(side=tk.RIGHT)
-
-        self.export_btn = tk.Button(
-            right, text="导出报告", font=(UI_FONT, 11, "bold"), fg="#FFFFFF",
-            activeforeground="#FFFFFF", relief=tk.FLAT, bd=0,
-            padx=22, pady=7, cursor="hand2", command=self.export_report, width=8,
-            disabledforeground="#FFFFFF",
-        )
+        self.export_btn = MotionButton(right, "导出报告", self.export_report, variant="primary",
+                                       magnetic=True, width=138, height=44, font_spec=(UI_FONT, 11, "bold"))
         self.export_btn.pack(side=tk.RIGHT)
-        self.export_btn.bind("<Enter>", lambda _e: self.export_btn.configure(bg=self.profile.palette.interaction)
-                             if str(self.export_btn["state"]) == "normal" else None)
-        self.export_btn.bind("<Leave>", lambda _e: self.export_btn.configure(bg=self.profile.palette.primary)
-                             if str(self.export_btn["state"]) == "normal" else None)
-
         for text, cmd in (("清空", self.clear_form), ("示例", self.fill_sample)):
-            btn = tk.Button(
-                right, text=text, font=(UI_FONT, 10), bg=CARD, fg=TEXT, activebackground=BG,
-                relief=tk.FLAT, bd=0, highlightthickness=1, highlightbackground=BORDER,
-                padx=14, pady=5, cursor="hand2", command=cmd,
-            )
-            btn.pack(side=tk.RIGHT, padx=(0, 10))
+            MotionButton(right, text, cmd, variant="ghost", width=78, feedback=True).pack(
+                side=tk.RIGHT, padx=(0, 6))
 
         self.status_var = tk.StringVar(value="左侧填写，右侧实时预览；Ctrl+S 可直接导出。")
         tk.Label(footer, textvariable=self.status_var, font=(UI_FONT, 9), bg=CARD, fg=MUTED,
@@ -3814,14 +3694,6 @@ class ReportApp:
         self.preview._hint.configure(bg=palette.preview)
         self.header_rule.configure(bg=palette.primary)
         self.header_accent.configure(bg=palette.accent)
-        self.export_btn.configure(bg=palette.interaction if self.export_btn["state"] == tk.DISABLED
-                                  else palette.primary, activebackground=palette.interaction)
-        style = ttk.Style(self.root)
-        style.configure("Update.TButton", focuscolor=palette.primary, background=palette.surface,
-                        bordercolor=palette.outline, lightcolor=palette.outline, darkcolor=palette.outline)
-        style.map("Update.TButton", bordercolor=[("focus", "!disabled", palette.primary)],
-                  background=[("disabled", palette.workspace), ("pressed", palette.preview), ("active", palette.workspace)])
-
         def refresh_children(parent):
             for widget in parent.winfo_children():
                 if isinstance(widget, (tk.Toplevel, InstitutionEntry)):
@@ -3833,9 +3705,10 @@ class ReportApp:
                 refresh_children(widget)
 
         refresh_children(self.root)
-        self._sync_format_styles()
         original = palette is profiles.POLICE_PALETTE
         header_bg = CARD if original else palette.primary
+        for button in (self.switch_button, self.update_button):
+            button.set_palette(palette, dark=not original)
         for frame in self.header_frames:
             frame.configure(bg=header_bg)
         self.badge.configure(bg=palette.surface if self.logo_image else header_bg)
@@ -3843,24 +3716,6 @@ class ReportApp:
         self.version_label.configure(bg=header_bg, fg=palette.primary if original else palette.accent)
         for label in self.header_details:
             label.configure(bg=header_bg, fg=MUTED if original else palette.selection)
-
-    def _hover_fmt(self, fmt, on):
-        if self.fmt_var.get() == fmt:
-            return
-        for btn, value in self.fmt_buttons:
-            if value == fmt:
-                btn.configure(bg=self.profile.palette.tint if on else self.profile.palette.surface)
-
-    def _sync_format_styles(self):
-        palette = self.profile.palette
-        for btn, value in self.fmt_buttons:
-            if value == self.fmt_var.get():
-                btn.configure(bg=palette.primary, fg="#FFFFFF", selectcolor=palette.primary,
-                              activebackground=palette.primary, activeforeground="#FFFFFF",
-                              highlightbackground=palette.primary, highlightcolor=palette.primary)
-            else:
-                btn.configure(bg=palette.surface, fg=MUTED, selectcolor=palette.surface, activebackground=palette.tint,
-                              activeforeground=TEXT, highlightbackground=palette.outline, highlightcolor=palette.primary)
 
     # ------------------------------------------------------------ 数据
     def _start_focus(self):
@@ -3982,35 +3837,10 @@ class ReportApp:
         self.schedule_preview()
 
     # ------------------------------------------------------------ 导出
-    SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-
-    def _set_busy(self, busy):
-        """导出期间锁住按钮宽度，文字换成转圈，旁边的按钮不动。"""
-        job = getattr(self, "_spin_job", None)
-        if job:
-            try:
-                self.export_btn.after_cancel(job)
-            except tk.TclError:
-                pass
-            self._spin_job = None
-        if not busy:
-            self.export_btn.configure(state=tk.NORMAL, text="导出报告", bg=self.profile.palette.primary)
-            return
-
-        self.export_btn.configure(state=tk.DISABLED, bg=self.profile.palette.interaction)
-        self._spin = 0
-
-        def tick():
-            self._spin = (self._spin + 1) % len(self.SPINNER)
-            try:
-                self.export_btn.configure(text=f"导出中 {self.SPINNER[self._spin]}")
-                self._spin_job = self.export_btn.after(90, tick)
-            except tk.TclError:
-                self._spin_job = None
-
-        tick()
-
     def export_report(self):
+        if self._updating or self.export_btn.instate(["disabled"]):
+            return
+        self.export_btn.set_mode("idle")
         fmt = self.fmt_var.get().upper()
         data = self.collect()
 
@@ -4036,20 +3866,41 @@ class ReportApp:
             path += ext
         self.last_dir = os.path.dirname(path) or self.last_dir
 
-        self._set_busy(True)
+        self.switch_button.configure(state=tk.DISABLED)
+        self.export_btn.configure(state=tk.DISABLED)
+        self.export_btn.set_mode("loading", "导出中")
         self.status_var.set(f"正在导出 {fmt} …")
-        self.root.update_idletasks()
-        try:
-            rx.export_report(fmt, path, data, self.logo_path)
-        except Exception as exc:  # noqa: BLE001
-            traceback.print_exc()
-            self._set_busy(False)
-            messagebox.showerror("导出失败", f"{exc}")
-            self.status_var.set("导出失败，请检查文件是否被占用。")
-            return
-        self._set_busy(False)
+        logo = self.logo_path
+        results = SimpleQueue()
 
-        size_kb = max(1, os.path.getsize(path) // 1024)
+        def write_report():
+            try:
+                rx.export_report(fmt, path, data, logo)
+                results.put(max(1, os.path.getsize(path) // 1024))
+            except Exception as exc:
+                traceback.print_exc()
+                results.put(exc)
+
+        def finish():
+            try:
+                result = results.get_nowait()
+            except Empty:
+                self.root.after(50, finish)
+                return
+            self.switch_button.configure(state=tk.NORMAL)
+            self.export_btn.configure(state=tk.NORMAL)
+            if isinstance(result, Exception):
+                self.export_btn.set_mode("idle")
+                self.status_var.set("导出失败，请检查文件是否被占用。")
+                messagebox.showerror("导出失败", str(result))
+                return
+            self.export_btn.set_mode("success", "已导出")
+            self._export_finished(fmt, path, result)
+
+        Thread(target=write_report).start()
+        self.root.after(50, finish)
+
+    def _export_finished(self, fmt, path, size_kb):
         self.status_var.set(f"已导出 {fmt}：{path}（{size_kb} KB）")
         if messagebox.askyesno("导出完成", f"{fmt} 报告已保存：\n{path}\n\n是否立即打开？"):
             try:
