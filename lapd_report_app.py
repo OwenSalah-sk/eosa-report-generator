@@ -2590,6 +2590,9 @@ class PreviewPanel(tk.Frame):
 # ---------------------------------------------------------------- 开场动画
 
 OPENING_LOAD_TIMEOUT = 10
+OPENING_BG = "#172229"
+# 只用程序内置的 EOSA 动画，忽略 EXE 旁的自定义资源。
+OPENING_PATH = Path(__file__).resolve().parent / "assets" / "opening_animation.png"
 
 
 def play_opening_animation(root, on_complete):
@@ -2601,8 +2604,7 @@ def play_opening_animation(root, on_complete):
 
     def load_frames():
         try:
-            path = resource_path(os.path.join("assets", "opening_animation.png"))
-            with Image.open(path) as image:
+            with Image.open(OPENING_PATH) as image:
                 first = int(image.info.get("default_image", False))
                 frame_count = getattr(image, "n_frames", 1)
                 if frame_count - first < 2:
@@ -2642,7 +2644,7 @@ def play_opening_animation(root, on_complete):
             try:
                 if photo is None:
                     photo = ImageTk.PhotoImage(frame, master=root)
-                    animation.configure(image=photo, text="")
+                    animation.configure(image=photo)
                 else:
                     photo.paste(frame)
                 timer = cover.after(duration, advance, frames)
@@ -2672,15 +2674,10 @@ def play_opening_animation(root, on_complete):
             advance(iter(frames))
 
     try:
-        cover = tk.Frame(root, bg=BG)
+        cover = tk.Frame(root, bg=OPENING_BG)
         cover.bind("<Destroy>", cleanup)
-        content = tk.Frame(cover, bg=BG)
-        content.place(relx=0.5, rely=0.5, anchor="center")
-        animation = tk.Label(content, text="正在加载开屏动画…", font=(UI_FONT, 10),
-                             bg=BG, fg=MUTED, borderwidth=0)
-        animation.pack()
-        tk.Label(content, text=APP_NAME, font=(FONT_CN, 19, "bold"), bg=BG, fg=NAVY).pack(pady=(10, 4))
-        tk.Label(content, text=APP_NAME_EN, font=(FONT_EN, 9), bg=BG, fg=MUTED).pack()
+        animation = tk.Label(cover, bg=OPENING_BG, borderwidth=0, highlightthickness=0)
+        animation.place(relx=0.5, rely=0.5, anchor="center")
         cover.place(relwidth=1, relheight=1)
         deadline = monotonic() + OPENING_LOAD_TIMEOUT
         Thread(target=load_frames, daemon=True).start()
