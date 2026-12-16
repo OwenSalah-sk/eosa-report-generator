@@ -296,6 +296,28 @@ ui.clear_form()
 root.update()
 check("rebuilding rows removes the old dropdown trace", not var.trace_info())
 
+for label, row in (("officer", ui.officers.rows[0]), ("suspect", ui.suspects.rows[0]),
+                   ("party", ui.parties.rows[0])):
+    combo = row.sex
+    combo.open()
+    root.update()
+    popup = combo._popup
+    viewport = combo._popup_card
+    # Windows may deliver an option click to the popup instead of the row canvas.
+    x = viewport.winfo_rootx() - popup.winfo_rootx() + 10
+    y = viewport.winfo_rooty() - popup.winfo_rooty() + 2 * combo.ROW_H + 10
+    popup.event_generate("<Button-1>", x=x, y=y)
+    check(f"popup window click selects {label} gender", combo.get() == rx.SEX_CHOICES["female"]
+          and not combo._is_open() and root.grab_current() is None)
+    if combo._is_open():
+        combo.close()
+    combo.open()
+    root.update()
+    combo._popup.event_generate("<Button-1>", x=x, y=y - 2 * combo.ROW_H)
+    check(f"popup window click clears {label} gender", combo.get() == "" and not combo._is_open())
+    if combo._is_open():
+        combo.close()
+
 ui.officers.rows[0].fill("", "41267", "female")
 ui.officers.add_row(focus=False).fill("M. Alvarez（Field）（男）", "", "male")
 partial = ui.collect()
