@@ -1,4 +1,4 @@
-# LAPD 报告填写器 / 洛圣都警察局报告填写器
+# 执法机构报告填写器 / Law Enforcement Report Generator
 
 面向 **FiveM 角色扮演**的 Windows 桌面工具，帮助扮演警员等公职角色的玩家，按统一格式快速填写游戏内案件与事件报告。左侧填写，右侧实时预览 A4 版式，可导出 **PDF、PNG、TXT、DOCX**。
 

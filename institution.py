@@ -21,6 +21,29 @@ DEPARTMENT_PAIRS = [
 
 
 @dataclass(frozen=True)
+class InstitutionPalette:
+    primary: str
+    interaction: str
+    accent: str
+    tint: str
+    selection: str
+    workspace: str
+    surface: str
+    preview: str
+    outline: str
+
+
+POLICE_PALETTE = InstitutionPalette("#0A2A43", "#17456A", "#B08D3F", "#EDF1F6", "#E8ECF2",
+                                    "#F2F5F8", "#FFFFFF", "#E8ECF2", "#D7DEE7")
+SHERIFF_PALETTE = InstitutionPalette("#1B4D3E", "#4B5320", "#C5A253", "#F3F0E6", "#E2EBE6",
+                                     "#D5E3D8", "#E6E9D7", "#C9DBD0", "#AABFAC")
+HIGHWAY_PALETTE = InstitutionPalette("#002147", "#003DA5", "#C5A047", "#F3F0E6", "#DCE8FA",
+                                     "#D3E2F5", "#E0EBFB", "#C5D9F1", "#A5BCD9")
+_PALETTES = {"LASD": SHERIFF_PALETTE, "LSSD": SHERIFF_PALETTE,
+             "CHP": HIGHWAY_PALETTE, "SAHP": HIGHWAY_PALETTE}
+
+
+@dataclass(frozen=True)
 class Institution:
     short: str
     name_cn: str
@@ -56,6 +79,10 @@ class Institution:
     @property
     def footer(self):
         return f"{self.name_en} · Report Generator"
+
+    @property
+    def palette(self):
+        return _PALETTES.get(self.short, POLICE_PALETTE)
 
 
 DEFAULT = Institution("LSPD", "洛圣都警察局", "Los Santos Police Department", "DR",

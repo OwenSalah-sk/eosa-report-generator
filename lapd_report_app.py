@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""洛圣都警察局报告填写器 / Los Santos Police Department Report Generator
+"""执法机构报告填写器 / Law Enforcement Report Generator
 
 左侧填写、右侧实时预览；日期带日历下拉与 MM/DD/YYYY 预览；嫌疑人可增删。
 导出 PDF / PNG / TXT / DOCX。
@@ -27,7 +27,7 @@ from tkinter import filedialog, messagebox, ttk
 from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageTk
 
 import institution as profiles
-from institution_entry import InstitutionEntry, logo_path
+from institution_entry import InstitutionEntry, center_over, logo_path
 import report_export as rx
 from release_update import (
     UpdateCancelledError,
@@ -42,13 +42,11 @@ from release_update import (
 )
 from report_export import resource_path
 
-APP_NAME = f"{profiles.DEFAULT.name_cn}报告填写器"
-APP_NAME_EN = f"{profiles.DEFAULT.name_en.upper()} · REPORT GENERATOR"
+APP_NAME = "执法机构报告填写器"
+APP_NAME_EN = "LAW ENFORCEMENT · REPORT GENERATOR"
 APP_VERSION = "v0.2.0"
 
-NAVY = "#0A2A43"
-NAVY_SOFT = "#17456A"
-GOLD = "#B08D3F"
+NAVY = profiles.POLICE_PALETTE.primary
 BG = "#F2F5F8"
 CARD = "#FFFFFF"
 BORDER = "#D7DEE7"
@@ -72,6 +70,24 @@ CARD_RADIUS = 12
 SCROLL_W = 16      # 自绘滚动条整宽
 SCROLL_TRACK = 12  # 轨道宽（滑块同宽，严丝合缝）
 FORM_WIDTH = 730
+
+
+def institution_palette(widget):
+    return getattr(widget.nametowidget("."), "institution_palette", profiles.POLICE_PALETTE)
+
+
+def apply_surface_palette(widget, palette):
+    if not isinstance(widget, (tk.Frame, tk.Canvas, tk.Label, tk.Entry, tk.Text, tk.Button, tk.Radiobutton)):
+        return
+    if not hasattr(widget, "_surface_colors"):
+        roles = {BG: "workspace", CARD: "surface", BORDER: "outline", PREVIEW_BG: "preview", "#E9EEF4": "outline"}
+        base = {option: widget.cget(option) for option in ("background", "activebackground", "highlightbackground")
+                if option in widget.keys()}
+        widget._surface_colors = {option: (color, roles[color]) for option, color in base.items() if color in roles}
+    colors = {option: original if palette is profiles.POLICE_PALETTE else getattr(palette, role)
+              for option, (original, role) in widget._surface_colors.items()}
+    if colors:
+        widget.configure(**colors)
 
 
 def resolve_fonts(root):
@@ -128,10 +144,10 @@ def rounded_photo(width: int, height: int, radius: int = RADIUS,
 _CARD_CACHE = {}
 
 
-def card_photo(width, height, radius=CARD_RADIUS):
+def card_photo(width, height, radius=CARD_RADIUS, *, palette=profiles.POLICE_PALETTE):
     """带柔和投影的白卡片底图；卡片右侧 4px、底部留出投影空间。"""
     width, height = max(20, int(width)), max(20, int(height))
-    key = (width, height, radius)
+    key = (width, height, radius, palette)
     cached = _CARD_CACHE.get(key)
     if cached is not None:
         return cached
@@ -147,7 +163,7 @@ def card_photo(width, height, radius=CARD_RADIUS):
     body = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     bd = ImageDraw.Draw(body)
     bd.rounded_rectangle([4, 2, width - 4, height - 8], radius=radius,
-                         fill=(255, 255, 255, 255), outline=BORDER, width=2)
+                         fill=palette.surface, outline=palette.outline, width=2)
     img = Image.alpha_composite(img, body)
 
     photo = ImageTk.PhotoImage(img)
@@ -165,6 +181,7 @@ class RoundBar(tk.Canvas):
         self.command = command
         self.bg = bg
         self.track = track
+        self._base_track = track
         self.first, self.last = 0.0, 1.0
         self.hover = False
         self.drag = None
@@ -179,6 +196,10 @@ class RoundBar(tk.Canvas):
 
     def set(self, first, last):
         self.first, self.last = float(first), float(last)
+        self.redraw()
+
+    def _apply_palette(self, palette):
+        self.track = self._base_track if palette is profiles.POLICE_PALETTE else palette.selection
         self.redraw()
 
     def _set_hover(self, on):
@@ -279,18 +300,19 @@ class RoundInput(tk.Frame):
         self.background = self.canvas.create_image(0, 0, anchor="nw")
 
         entry_font = (UI_FONT, 11)
+        palette = institution_palette(self)
         if kind == "entry":
             self.widget = tk.Entry(
                 self.canvas, font=entry_font, bg=CARD, fg=TEXT, bd=0,
-                relief=tk.FLAT, highlightthickness=0, insertbackground=NAVY,
-                selectbackground=NAVY_SOFT, selectforeground="#FFFFFF",
+                relief=tk.FLAT, highlightthickness=0, insertbackground=palette.primary,
+                selectbackground=palette.interaction, selectforeground="#FFFFFF",
             )
             self.window = self.canvas.create_window(14, 19, window=self.widget, anchor="w", width=80)
         else:
             self.widget = tk.Text(
                 self.canvas, font=entry_font, bg=CARD, fg=TEXT, bd=0,
-                relief=tk.FLAT, highlightthickness=0, insertbackground=NAVY,
-                selectbackground=NAVY_SOFT, selectforeground="#FFFFFF",
+                relief=tk.FLAT, highlightthickness=0, insertbackground=palette.primary,
+                selectbackground=palette.interaction, selectforeground="#FFFFFF",
                 wrap=tk.WORD, padx=0, pady=0, spacing1=2, spacing3=2,
             )
             self.window = self.canvas.create_window(14, 10, window=self.widget, anchor="nw", width=80)
@@ -312,11 +334,12 @@ class RoundInput(tk.Frame):
         h = self.canvas.winfo_height()
         if w < 8 or h < 8:
             return
-        size = (w, h, self.border_color)
+        palette = institution_palette(self)
+        size = (w, h, self.border_color, palette.surface)
         if not force and size == getattr(self, "_last_size", None) and self._photo is not None:
             return
         self._last_size = size
-        self._photo = rounded_photo(w, h, RADIUS, self.border_color)
+        self._photo = rounded_photo(w, h, RADIUS, self.border_color, palette.surface)
         self.canvas.itemconfigure(self.background, image=self._photo)
         if self.kind == "entry":
             self.canvas.coords(self.window, 14, h // 2)
@@ -353,12 +376,17 @@ class RoundInput(tk.Frame):
         self._hinted = False
 
     def _on_focus_in(self, _event):
-        self._set_border(NAVY)
+        self._set_border(institution_palette(self).primary)
         if self._hinted:
             self._clear_hint()
 
+    def _apply_palette(self, palette):
+        self.widget.configure(insertbackground=palette.primary, selectbackground=palette.interaction)
+        self.border_color = palette.primary if self.focus_get() == self.widget else palette.outline
+        self._layout()
+
     def _on_focus_out(self, _event):
-        self._set_border(BORDER)
+        self._set_border(institution_palette(self).outline)
         if self.hint and not self.get():
             self._show_hint()
         self._changed()
@@ -450,20 +478,22 @@ class CheckField(tk.Frame):
             return
         checked = bool(self.var.get())
         lit = self.hover or self.focused
-        key = (w, h, checked, self.focused, self.hover)
+        palette = institution_palette(self)
+        key = (w, h, checked, self.focused, self.hover, palette)
         if not force and key == self._last_key:
             return
         self._last_key = key
 
-        self.border_color = NAVY if self.focused else (NAVY_SOFT if checked or self.hover else BORDER)
-        self._bg_photo = rounded_photo(w, h, RADIUS, self.border_color)
+        self.border_color = (palette.primary if self.focused else
+                             palette.interaction if checked or self.hover else palette.outline)
+        self._bg_photo = rounded_photo(w, h, RADIUS, self.border_color, palette.surface)
         self.canvas.itemconfigure(self.bg_image, image=self._bg_photo)
 
         box = self.BOX
         self._box_photo = rounded_photo(
             box, box, 5,
-            NAVY if checked else ("#B9C6D4" if lit else BORDER),
-            NAVY if checked else CARD, thickness=2)
+            palette.primary if checked else ("#B9C6D4" if lit else palette.outline),
+            palette.primary if checked else palette.surface, thickness=2)
         self.canvas.itemconfigure(self.box_image, image=self._box_photo)
         bx, by = 14, (h - box) // 2
         self.canvas.coords(self.box_image, bx, by)
@@ -483,6 +513,9 @@ class CheckField(tk.Frame):
         else:
             self.canvas.coords(self.label, 46, h // 2)
         self.canvas.itemconfigure(self.label, fill=MUTED)
+
+    def _apply_palette(self, _palette):
+        self._layout()
 
     def _set_hover(self, on):
         if self.hover == on:
@@ -520,6 +553,7 @@ class RoundCombo(tk.Frame):
     """圆角下拉框：闭合态与输入框同一套描边，展开列表也是同款白底圆角卡片。"""
 
     ROW_H = 34
+    VISIBLE_ROWS = 7
     _open = set()          # 当前展开着面板的实例，切换窗口 / 滚动时要统一收起
 
     def __init__(self, parent, values, variable, on_change=None, bg=CARD, width=180, hint="",
@@ -530,9 +564,11 @@ class RoundCombo(tk.Frame):
         self.on_change = on_change
         self.hint = hint
         self._clear_label = clear_label
-        self.border_color = BORDER
+        self.palette = institution_palette(self)
+        self.border_color = self.palette.outline
         self._photo = None
         self._popup = None
+        self._previous_grab = None
         self._focused = False
         self._anchor_after = None
         self._focus_after = None
@@ -542,10 +578,10 @@ class RoundCombo(tk.Frame):
         self.canvas.pack(fill=tk.BOTH, expand=True)
         self.background = self.canvas.create_image(0, 0, anchor="nw")
 
-        self.text = tk.Label(self.canvas, text="", bg=CARD, fg=TEXT, anchor="w",
+        self.text = tk.Label(self.canvas, text="", bg=self.palette.surface, fg=TEXT, anchor="w",
                              font=(UI_FONT, 10), bd=0, cursor="hand2")
         self.window = self.canvas.create_window(14, 19, window=self.text, anchor="w", width=80)
-        self.arrow = self.canvas.create_text(0, 0, text="▾", fill=NAVY,
+        self.arrow = self.canvas.create_text(0, 0, text="▾", fill=self.palette.primary,
                                              font=(FONT_EN, 9, "bold"))
 
         # 单击展开；箭头是画布图元，画布级绑定已经覆盖，不能再单独绑一次
@@ -610,7 +646,7 @@ class RoundCombo(tk.Frame):
         h = self.canvas.winfo_height()
         if w < 8 or h < 8:
             return
-        self._photo = rounded_photo(w, h, RADIUS, self.border_color)
+        self._photo = rounded_photo(w, h, RADIUS, self.border_color, self.palette.surface)
         self.canvas.itemconfigure(self.background, image=self._photo)
         self.canvas.coords(self.window, 16, h // 2)
         self.canvas.itemconfigure(self.window, width=max(30, w - 44), height=24)
@@ -630,10 +666,19 @@ class RoundCombo(tk.Frame):
         self._refresh_border()
 
     def _refresh_border(self):
-        color = NAVY if (self._focused or self._is_open()) else BORDER
+        color = self.palette.primary if (self._focused or self._is_open()) else self.palette.outline
         if color != self.border_color:
             self.border_color = color
             self._layout()
+
+    def _apply_palette(self, palette):
+        self.palette = palette
+        self.configure(bg=palette.surface)
+        self.canvas.configure(bg=palette.surface)
+        self.text.configure(bg=palette.surface)
+        self.canvas.itemconfigure(self.arrow, fill=palette.primary)
+        self._refresh_border()
+        self._layout()
 
     def _sync_text(self):
         value = str(self.var.get() or "").strip()
@@ -650,7 +695,7 @@ class RoundCombo(tk.Frame):
         pad = 2 * scale
         draw.rounded_rectangle(
             [pad, pad, width * scale - pad - 1, height * scale - pad - 1],
-            radius=RADIUS * scale, fill=CARD, outline=BORDER, width=2 * scale,
+            radius=RADIUS * scale, fill=self.palette.surface, outline=self.palette.outline, width=2 * scale,
         )
         img = img.resize((width, height), Image.LANCZOS)
         return ImageTk.PhotoImage(img)
@@ -664,18 +709,19 @@ class RoundCombo(tk.Frame):
 
     def _popup_size(self):
         width = max(90, self.canvas.winfo_width())
-        height = len(self._rows()) * self.ROW_H + 12
+        height = min(self.VISIBLE_ROWS, len(self._rows())) * self.ROW_H + 12
         return width, height
 
     def open(self):
         if self._is_open():
             self.close()
             return
-        if not self.winfo_ismapped():
+        rows = self._rows()
+        if not rows or not self.winfo_ismapped():
             return
         RoundCombo.close_all()          # 同时只留一个展开的面板
         self.canvas.focus_set()         # 鼠标点开的也要拿到焦点，↑↓ 回车才有效
-        self._set_border(NAVY)
+        self._set_border(self.palette.primary)
         width, height = self._popup_size()
 
         pop = tk.Toplevel(self)
@@ -685,7 +731,7 @@ class RoundCombo(tk.Frame):
         try:
             pop.attributes("-transparentcolor", self.BGKEY)
         except tk.TclError:
-            pop.configure(bg=CARD)
+            pop.configure(bg=self.palette.surface)
 
         card = tk.Canvas(pop, bg=self.BGKEY, highlightthickness=0, bd=0,
                          width=width, height=height, cursor="hand2")
@@ -693,31 +739,48 @@ class RoundCombo(tk.Frame):
         self._card_photo = self._card_image(width, height)
         card.create_image(0, 0, image=self._card_photo, anchor="nw")
 
+        scrollable = len(rows) > self.VISIBLE_ROWS
+        content_width = width - 8 - (SCROLL_W if scrollable else 0)
+        viewport = tk.Canvas(card, bg=self.palette.surface, bd=0, highlightthickness=0,
+                             scrollregion=(0, 0, content_width, len(rows) * self.ROW_H),
+                             yscrollincrement=self.ROW_H, cursor="hand2")
+        card.create_window(4, 6, window=viewport, anchor="nw", width=content_width, height=height - 12)
+        if scrollable:
+            scroll = RoundBar(card, command=viewport.yview, bg=self.palette.surface,
+                              track=self.palette.selection)
+            card.create_window(4 + content_width, 6, window=scroll, anchor="nw",
+                               width=SCROLL_W, height=height - 12)
+            viewport.configure(yscrollcommand=scroll.set)
+
         current = str(self.var.get() or "").strip()
-        rows = self._rows()
         picked = next((i for i, (_t, val) in enumerate(rows) if (val or "") == current), 0)
         self._active = picked
         self._slots = []
         for idx, (text, value) in enumerate(rows):
-            top = 6 + idx * self.ROW_H
+            top = idx * self.ROW_H
             # 整行始终是实体矩形，未激活的行填白与卡片同色；靠颜色切换高亮，
             # 这样点到文字右侧的空白也算命中该行
-            hl = card.create_rectangle(3, top + 1, width - 4, top + self.ROW_H - 1,
-                                       fill="#EDF1F6" if idx == self._active else CARD,
-                                       outline="")
-            label = card.create_text(14, top + self.ROW_H // 2, text=text, anchor="w",
-                                     font=(UI_FONT, 10),
-                                     fill=NAVY if idx == self._active else TEXT)
-            card.tag_raise(label)
+            hl = viewport.create_rectangle(0, top, content_width, top + self.ROW_H,
+                                           fill=self.palette.tint if idx == self._active else self.palette.surface,
+                                           outline="")
+            label = viewport.create_text(10, top + self.ROW_H // 2, text=text, anchor="w",
+                                         font=(UI_FONT, 10), fill=self.palette.primary if idx == self._active else TEXT)
             for tag in (hl, label):
-                card.tag_bind(tag, "<Button-1>", lambda _e, v=value: self._pick(v))
-                card.tag_bind(tag, "<Enter>", lambda _e, i=idx: self._set_active(i))
+                viewport.tag_bind(tag, "<Button-1>", lambda _e, v=value: self._pick(v))
+                viewport.tag_bind(tag, "<Enter>", lambda _e, i=idx: self._set_active(i))
             self._slots.append((hl, label))
 
-        pop.bind("<Escape>", lambda _e: self.close())
-        pop.bind("<MouseWheel>", lambda event: _forward_form_wheel(self, event))
+        def wheel(event):
+            if scrollable:
+                viewport.yview_scroll(int(-event.delta / 120), "units")
+                return "break"
+            return _forward_form_wheel(self, event)
+
+        pop.bind("<Escape>", lambda _e: self._key_escape())
+        pop.bind("<MouseWheel>", wheel)
+        pop.bind("<Button-1>", self._outside_popup)
         self._popup = pop
-        self._popup_card = card
+        self._popup_card = viewport
         RoundCombo._open.add(self)
         self._anchor = self.canvas.winfo_rootx(), self.canvas.winfo_rooty()
         self._anchor_after = self.after(220, self._watch_anchor)
@@ -728,6 +791,17 @@ class RoundCombo(tk.Frame):
         except tk.TclError:
             pass
         pop.lift()
+        if scrollable and picked >= self.VISIBLE_ROWS:
+            viewport.yview_moveto((picked - self.VISIBLE_ROWS + 1) / len(rows))
+        self._previous_grab = self.grab_current()
+        if self._previous_grab is not None:
+            pop.grab_set()
+
+    def _outside_popup(self, event):
+        popup = self._popup
+        if popup is not None and not (0 <= event.x_root - popup.winfo_rootx() < popup.winfo_width()
+                                      and 0 <= event.y_root - popup.winfo_rooty() < popup.winfo_height()):
+            self.close()
 
     def _place(self):
         if self._popup is None or not self._popup.winfo_exists():
@@ -760,14 +834,20 @@ class RoundCombo(tk.Frame):
     def _is_open(self):
         return self._popup is not None and self._popup.winfo_exists()
 
-    def _set_active(self, index):
+    def _set_active(self, index, *, reveal=False):
         if not self._is_open() or not self._slots:
             return
         self._active = max(0, min(index, len(self._slots) - 1))
         for idx, (hl, label) in enumerate(self._slots):
             on = idx == self._active
-            self._popup_card.itemconfigure(hl, fill="#EDF1F6" if on else CARD)
-            self._popup_card.itemconfigure(label, fill=NAVY if on else TEXT)
+            self._popup_card.itemconfigure(hl, fill=self.palette.tint if on else self.palette.surface)
+            self._popup_card.itemconfigure(label, fill=self.palette.primary if on else TEXT)
+        if reveal and len(self._slots) > self.VISIBLE_ROWS:
+            count = len(self._slots)
+            top = round(self._popup_card.yview()[0] * count)
+            target = min(self._active, max(top, self._active - self.VISIBLE_ROWS + 1))
+            if target != top:
+                self._popup_card.yview_moveto(target / count)
 
     def _owns_focus(self):
         """焦点还在本控件或它弹出的面板里，才响应键盘，避免误选到隐藏的面板。"""
@@ -807,7 +887,7 @@ class RoundCombo(tk.Frame):
             return None
         total = len(self._rows())
         if total:
-            self._set_active((self._active + step) % total)
+            self._set_active((self._active + step) % total, reveal=True)
         return "break"
 
     def _key_enter(self):
@@ -844,7 +924,11 @@ class RoundCombo(tk.Frame):
             self._focus_after = None
         popup, self._popup = self._popup, None
         if popup is not None and popup.winfo_exists():
+            restore_grab = self._previous_grab if popup.grab_current() == popup else None
             popup.destroy()
+            if restore_grab is not None and restore_grab.winfo_viewable():
+                restore_grab.grab_set()
+        self._previous_grab = None
         self._refresh_border()
 
     def destroy(self):
@@ -960,7 +1044,7 @@ class SearchCombo(tk.Frame):
         self.background = self.canvas.create_image(0, 0, anchor="nw")
         self.text = self.canvas.create_text(16, 19, anchor="w", text="",
                                             font=(UI_FONT, 11), fill=TEXT)
-        self.arrow = self.canvas.create_text(0, 0, text="▾", fill=NAVY,
+        self.arrow = self.canvas.create_text(0, 0, text="▾", fill=institution_palette(self).primary,
                                              font=(FONT_EN, 9, "bold"))
         self.canvas.bind("<Button-1>", lambda _e: self.open())
         self.canvas.bind("<Configure>", lambda _e: self._layout())
@@ -979,7 +1063,7 @@ class SearchCombo(tk.Frame):
         w, h = self.canvas.winfo_width(), self.canvas.winfo_height()
         if w < 8 or h < 8:
             return
-        self._photo = rounded_photo(w, h, RADIUS, self.border_color)
+        self._photo = rounded_photo(w, h, RADIUS, self.border_color, institution_palette(self).surface)
         self.canvas.itemconfigure(self.background, image=self._photo)
         self.canvas.coords(self.text, 16, h // 2)
         self.canvas.coords(self.arrow, w - 20, h // 2)
@@ -997,30 +1081,36 @@ class SearchCombo(tk.Frame):
         self.border_color = color
         self._layout()
 
+    def _apply_palette(self, palette):
+        self.canvas.itemconfigure(self.arrow, fill=palette.primary)
+        self._set_border(palette.primary if self._popup is not None else palette.outline)
+
     # -- 面板
     def open(self):
         if self._popup is not None and self._popup.winfo_exists():
             self.close()
             return
-        self._set_border(NAVY)
+        palette = institution_palette(self)
+        self._set_border(palette.primary)
         pop = tk.Toplevel(self)
         pop.withdraw()
         pop.overrideredirect(True)
-        pop.configure(bg=BORDER, padx=1, pady=1)
-        body = tk.Frame(pop, bg=CARD)
+        pop.configure(bg=palette.outline, padx=1, pady=1)
+        body = tk.Frame(pop, bg=palette.surface)
         body.pack(fill=tk.BOTH, expand=True)
 
-        wrap = tk.Frame(body, bg="#F4F7FB", padx=8, pady=5)
+        search_bg = "#F4F7FB" if palette is profiles.POLICE_PALETTE else palette.preview
+        wrap = tk.Frame(body, bg=search_bg, padx=8, pady=5)
         wrap.pack(fill=tk.X)
-        self.search = tk.Entry(wrap, font=(UI_FONT, 10), bd=0, relief=tk.FLAT, bg="#F4F7FB",
-                               fg=MUTED, insertbackground=NAVY, highlightthickness=0)
+        self.search = tk.Entry(wrap, font=(UI_FONT, 10), bd=0, relief=tk.FLAT, bg=search_bg,
+                               fg=MUTED, insertbackground=palette.primary, highlightthickness=0)
         self.search.pack(fill=tk.X, ipady=4)
         self.search.insert(0, self.placeholder)
         self.search.selection_range(0, tk.END)
         self._ph = True
-        tk.Frame(body, bg="#EDF1F6", height=1).pack(fill=tk.X)
+        tk.Frame(body, bg=palette.tint, height=1).pack(fill=tk.X)
 
-        self._home = tk.Frame(body, bg=CARD)
+        self._home = tk.Frame(body, bg=palette.surface)
         self._home.pack(fill=tk.BOTH, expand=True, pady=4)
         self._popup = pop
         self._filtered = list(self.values)
@@ -1058,13 +1148,14 @@ class SearchCombo(tk.Frame):
         self._popup.attributes("-topmost", True)
 
     def _fill_rows(self):
+        surface = institution_palette(self).surface
         for child in self._home.winfo_children():
             child.destroy()
         self._rows = []
         for idx, value in enumerate(self._filtered):
-            row = tk.Frame(self._home, bg=CARD, cursor="hand2")
+            row = tk.Frame(self._home, bg=surface, cursor="hand2")
             row.pack(fill=tk.X)
-            label = tk.Label(row, text=value, font=(UI_FONT, 10), bg=CARD, fg=TEXT,
+            label = tk.Label(row, text=value, font=(UI_FONT, 10), bg=surface, fg=TEXT,
                              anchor="w", justify=tk.LEFT, padx=6, pady=6)
             label.pack(fill=tk.X)
             row.bind("<Button-1>", lambda _e, i=idx: self._pick(i))
@@ -1073,14 +1164,15 @@ class SearchCombo(tk.Frame):
             label.bind("<Enter>", lambda _e, i=idx: self._hover(i))
             self._rows.append(row)
         if not self._rows:
-            empty = tk.Label(self._home, text="没有匹配的部门", font=(UI_FONT, 10), bg=CARD,
+            empty = tk.Label(self._home, text="没有匹配的部门", font=(UI_FONT, 10), bg=surface,
                              fg=MUTED, anchor="w", padx=4, pady=8)
             empty.pack(fill=tk.X)
         self._style_rows()
 
     def _style_rows(self):
+        palette = institution_palette(self)
         for idx, row in enumerate(self._rows):
-            bg = "#EDF1F6" if idx == self._active else CARD
+            bg = palette.tint if idx == self._active else palette.surface
             row.configure(bg=bg)
             for child in row.winfo_children():
                 child.configure(bg=bg)
@@ -1151,7 +1243,7 @@ class SearchCombo(tk.Frame):
         self.close()
 
     def close(self):
-        self._set_border(BORDER)
+        self._set_border(institution_palette(self).outline)
         if self._popup is not None and self._popup.winfo_exists():
             self._popup.destroy()
         self._popup = None
@@ -1167,12 +1259,13 @@ class CalendarPopup(tk.Toplevel):
 
     def __init__(self, master, initial: date, on_pick):
         super().__init__(master)
+        self.palette = institution_palette(self)
         self.on_pick = on_pick
         self.selected = initial
         self.view = date(initial.year, initial.month, 1)
         self.overrideredirect(True)
         self.attributes("-topmost", True)
-        self.configure(bg=NAVY, padx=1, pady=1)
+        self.configure(bg=self.palette.primary, padx=1, pady=1)
         self._build()
         self.bind("<Escape>", lambda _e: self._close())
         self.bind("<Button-1>", self._outside_click, add="+")
@@ -1191,29 +1284,30 @@ class CalendarPopup(tk.Toplevel):
             pass
 
     def _build(self):
-        body = tk.Frame(self, bg=CARD)
+        surface = self.palette.surface
+        body = tk.Frame(self, bg=surface)
         body.pack()
 
-        head = tk.Frame(body, bg=CARD, padx=8, pady=6)
+        head = tk.Frame(body, bg=surface, padx=8, pady=6)
         head.pack(fill=tk.X)
-        nav = dict(bg=CARD, fg=NAVY, font=(UI_FONT, 10, "bold"), bd=0, relief=tk.FLAT,
-                   activebackground="#EDF1F6", cursor="hand2", padx=6)
+        nav = dict(bg=surface, fg=self.palette.primary, font=(UI_FONT, 10, "bold"), bd=0, relief=tk.FLAT,
+                   activebackground=self.palette.tint, cursor="hand2", padx=6)
         tk.Button(head, text="‹", command=lambda: self._shift(-1), **nav).pack(side=tk.LEFT)
         self.title_var = tk.StringVar()
-        tk.Label(head, textvariable=self.title_var, bg=CARD, fg=NAVY,
+        tk.Label(head, textvariable=self.title_var, bg=surface, fg=self.palette.primary,
                  font=(UI_FONT, 10, "bold"), width=12).pack(side=tk.LEFT, expand=True)
         tk.Button(head, text="›", command=lambda: self._shift(1), **nav).pack(side=tk.RIGHT)
 
-        grid = tk.Frame(body, bg=CARD, padx=8)
+        grid = tk.Frame(body, bg=surface, padx=8)
         grid.pack(pady=(0, 6))
         for col, name in enumerate(self.WEEK):
-            tk.Label(grid, text=name, bg=CARD, fg=MUTED, font=(UI_FONT, 9), width=3).grid(
+            tk.Label(grid, text=name, bg=surface, fg=MUTED, font=(UI_FONT, 9), width=3).grid(
                 row=0, column=col, pady=(0, 2)
             )
         self.cells = []
         for row in range(6):
             for col in range(7):
-                lbl = tk.Label(grid, text="", bg=CARD, fg=TEXT, font=(UI_FONT, 10),
+                lbl = tk.Label(grid, text="", bg=surface, fg=TEXT, font=(UI_FONT, 10),
                                width=3, pady=3, cursor="hand2")
                 lbl.grid(row=row + 1, column=col)
                 lbl.bind("<Button-1>", lambda _e, r=row, c=col: self._pick(r, c))
@@ -1221,15 +1315,15 @@ class CalendarPopup(tk.Toplevel):
                 lbl.bind("<Leave>", lambda _e, w=lbl: self._hover(w, False))
                 self.cells.append(lbl)
 
-        foot = tk.Frame(body, bg=CARD, padx=8)
+        foot = tk.Frame(body, bg=surface, padx=8)
         foot.pack(fill=tk.X, pady=(0, 8))
-        today_btn = tk.Label(foot, text="今天", bg="#EDF1F6", fg=NAVY,
+        today_btn = tk.Label(foot, text="今天", bg=self.palette.tint, fg=self.palette.primary,
                              font=(UI_FONT, 9, "bold"), padx=10, pady=3, cursor="hand2")
         today_btn.pack(side=tk.LEFT)
         today_btn.bind("<Button-1>", lambda _e: self._pick_today())
         today_btn.bind("<Enter>", lambda _e: today_btn.configure(bg="#DCE4EE"))
-        today_btn.bind("<Leave>", lambda _e: today_btn.configure(bg="#EDF1F6"))
-        tk.Label(foot, text=date.today().strftime("%Y/%m/%d"), bg=CARD, fg=MUTED,
+        today_btn.bind("<Leave>", lambda _e: today_btn.configure(bg=self.palette.tint))
+        tk.Label(foot, text=date.today().strftime("%Y/%m/%d"), bg=surface, fg=MUTED,
                  font=(FONT_EN, 9)).pack(side=tk.RIGHT)
 
         self._refresh()
@@ -1246,22 +1340,22 @@ class CalendarPopup(tk.Toplevel):
         for idx, cell in enumerate(self.cells):
             day_num = idx - first_weekday + 1
             if 1 <= day_num <= days:
-                cell.configure(text=str(day_num), fg=TEXT, bg=CARD)
+                cell.configure(text=str(day_num), fg=TEXT, bg=self.palette.surface)
                 cell.day = day_num
                 if (self.selected and self.selected.year == self.view.year
                         and self.selected.month == self.view.month
                         and self.selected.day == day_num):
-                    cell.configure(bg=NAVY, fg="#FFFFFF")
+                    cell.configure(bg=self.palette.primary, fg="#FFFFFF")
                 elif (today.year == self.view.year and today.month == self.view.month
                       and today.day == day_num):
-                    cell.configure(fg=GOLD)
+                    cell.configure(fg=self.palette.accent)
             else:
-                cell.configure(text="", bg=CARD, fg=CARD)
+                cell.configure(text="", bg=self.palette.surface, fg=self.palette.surface)
                 cell.day = None
 
     def _hover(self, widget, on):
-        if widget.day and widget.cget("bg") != NAVY:
-            widget.configure(bg="#EDF1F6" if on else CARD)
+        if widget.day and widget.cget("bg") != self.palette.primary:
+            widget.configure(bg=self.palette.tint if on else self.palette.surface)
 
     def _shift(self, delta):
         year, month = self.view.year, self.view.month + delta
@@ -1383,11 +1477,11 @@ class DateField(tk.Frame):
         self.date_input.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         self.cal_btn = tk.Button(
-            row, image=get_calendar_icon(), bg=CARD, bd=0, relief=tk.FLAT,
-            activebackground="#EDF1F6", cursor="hand2", padx=4, pady=2,
+            row, bg=CARD, bd=0, relief=tk.FLAT, cursor="hand2", padx=4, pady=2,
             command=self.open_calendar,
         )
         self.cal_btn.pack(side=tk.LEFT, padx=(8, 0))
+        self._apply_palette(institution_palette(self))
 
         if with_time:
             self.time_input = RoundInput(row, hint="HH:MM", on_change=self._notify, width=86)
@@ -1396,6 +1490,9 @@ class DateField(tk.Frame):
         self.caption = tk.Label(self, text="MM/DD/YYYY   ——", font=(UI_FONT, 9), bg=bg, fg=MUTED, anchor="w")
         self.caption.pack(fill=tk.X, pady=(4, 0))
         self.sync_caption()
+
+    def _apply_palette(self, palette):
+        self.cal_btn.configure(image=get_calendar_icon(self, palette), activebackground=palette.tint)
 
     # -- 日历
     def open_calendar(self):
@@ -1450,28 +1547,28 @@ class DateField(tk.Frame):
         self.sync_caption()
 
 
-_CAL_ICON = None
-
-
-def get_calendar_icon():
+def get_calendar_icon(widget, palette):
     """画一个小日历图标（避免依赖系统表情字体）。"""
-    global _CAL_ICON
-    if _CAL_ICON is not None:
-        return _CAL_ICON
+    root = widget.nametowidget(".")
+    if not hasattr(root, "calendar_icons"):
+        root.calendar_icons = {}
+    if palette in root.calendar_icons:
+        return root.calendar_icons[palette]
     size, scale = 20, 4
     img = Image.new("RGBA", (size * scale, size * scale), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     s = scale
-    d.rounded_rectangle([2 * s, 4 * s, 18 * s, 18 * s], radius=2 * s, outline=NAVY, width=int(1.6 * s))
-    d.line([2 * s, 8 * s, 18 * s, 8 * s], fill=NAVY, width=int(1.6 * s))
-    d.line([6 * s, 2 * s, 6 * s, 6 * s], fill=NAVY, width=int(1.8 * s))
-    d.line([14 * s, 2 * s, 14 * s, 6 * s], fill=NAVY, width=int(1.8 * s))
+    d.rounded_rectangle([2 * s, 4 * s, 18 * s, 18 * s], radius=2 * s, outline=palette.primary, width=int(1.6 * s))
+    d.line([2 * s, 8 * s, 18 * s, 8 * s], fill=palette.primary, width=int(1.6 * s))
+    d.line([6 * s, 2 * s, 6 * s, 6 * s], fill=palette.primary, width=int(1.8 * s))
+    d.line([14 * s, 2 * s, 14 * s, 6 * s], fill=palette.primary, width=int(1.8 * s))
     for cx in (6, 10, 14):
         for cy in (11, 14.5):
-            d.ellipse([cx * s - s, cy * s - s, cx * s + s, cy * s + s], fill=GOLD)
+            d.ellipse([cx * s - s, cy * s - s, cx * s + s, cy * s + s], fill=palette.accent)
     img = img.resize((size, size), Image.LANCZOS)
-    _CAL_ICON = ImageTk.PhotoImage(img)
-    return _CAL_ICON
+    icon = ImageTk.PhotoImage(img, master=root)
+    root.calendar_icons[palette] = icon
+    return icon
 
 
 # ---------------------------------------------------------------- 罪名多选标签
@@ -1502,10 +1599,11 @@ class ChargeField(tk.Frame):
         self.canvas.pack(fill=tk.BOTH, expand=True)
         self.background = self.canvas.create_image(0, 0, anchor="nw")
 
+        palette = institution_palette(self)
         self.entry = tk.Entry(
             self.canvas, font=(UI_FONT, 10), bg=CARD, fg=TEXT, bd=0, relief=tk.FLAT,
-            highlightthickness=0, insertbackground=NAVY,
-            selectbackground=NAVY_SOFT, selectforeground="#FFFFFF",
+            highlightthickness=0, insertbackground=palette.primary,
+            selectbackground=palette.interaction, selectforeground="#FFFFFF",
         )
         self.window = self.canvas.create_window(14, 18, window=self.entry, anchor="w", width=120)
         self._ph_text = "罪名 / 状态 Charges · 点击展开全部条款"
@@ -1547,6 +1645,7 @@ class ChargeField(tk.Frame):
 
     # -- 绘制
     def _redraw(self):
+        palette = institution_palette(self)
         for item in self._items:
             try:
                 self.canvas.delete(item)
@@ -1582,11 +1681,11 @@ class ChargeField(tk.Frame):
                 cw = avail
             if x + cw > width - 12 and x > 12:
                 x, y = 12, y + line_h
-            self._photos.append(rounded_photo(cw, chip_h, 14, BORDER, "#EDF1F6", 1))
+            self._photos.append(rounded_photo(cw, chip_h, 14, BORDER, palette.tint, 1))
             self._items.append(self.canvas.create_image(x, y, anchor="nw", image=self._photos[-1]))
             self._items.append(self.canvas.create_text(
                 x + pad_l, y + chip_h // 2, text=text, anchor="w",
-                font=(UI_FONT, 10), fill=NAVY,
+                font=(UI_FONT, 10), fill=palette.primary,
             ))
             close = self.canvas.create_text(
                 x + cw - 13, y + chip_h // 2, text="×",
@@ -1616,13 +1715,18 @@ class ChargeField(tk.Frame):
         height = y + chip_h + 12
         if int(self.canvas.cget("height")) != height:
             self.canvas.configure(height=height)
-        self._bg = rounded_photo(max(width, 20), height, RADIUS, self.border_color)
+        self._bg = rounded_photo(max(width, 20), height, RADIUS, self.border_color, palette.surface)
         self.canvas.itemconfigure(self.background, image=self._bg)
 
     def _set_border(self, color):
         if color != self.border_color:
             self.border_color = color
             self._redraw()
+
+    def _apply_palette(self, palette):
+        self.entry.configure(insertbackground=palette.primary, selectbackground=palette.interaction)
+        self.border_color = palette.primary if self._focused else palette.outline
+        self._redraw()
 
     # -- 焦点 / 输入
     def _show_placeholder(self):
@@ -1650,7 +1754,7 @@ class ChargeField(tk.Frame):
     def _on_focus_in(self, _event=None):
         self._focused = True
         self._clear_placeholder()
-        self._set_border(NAVY)
+        self._set_border(institution_palette(self).primary)
         self._redraw()
         self._matches = self._filter("")
         self._active = 0
@@ -1658,7 +1762,7 @@ class ChargeField(tk.Frame):
 
     def _on_focus_out(self, _event=None):
         self._focused = False
-        self._set_border(BORDER)
+        self._set_border(institution_palette(self).outline)
         self.after(160, self._maybe_hide)
         self._redraw()
 
@@ -1729,20 +1833,22 @@ class ChargeField(tk.Frame):
             self._hide_popup()
             return
         if self._popup is None or not self._popup.winfo_exists():
+            palette = institution_palette(self)
             self._popup = tk.Toplevel(self)
             self._popup.withdraw()          # 先藏起来，定位完成后再显示，避免在屏幕左上角闪一下
             self._popup.overrideredirect(True)
-            self._popup.configure(bg=BORDER, padx=1, pady=1)
-            body = tk.Frame(self._popup, bg=CARD)
+            self._popup.configure(bg=palette.outline, padx=1, pady=1)
+            body = tk.Frame(self._popup, bg=palette.surface)
             body.pack(fill=tk.BOTH, expand=True)
             body.rowconfigure(0, weight=1)
             body.columnconfigure(0, weight=1)
             self._body = body
-            self._list = tk.Canvas(body, bg=CARD, highlightthickness=0, bd=0)
+            self._list = tk.Canvas(body, bg=palette.surface, highlightthickness=0, bd=0)
             self._list.grid(row=0, column=0, sticky="nsew")
-            self._sbar = RoundBar(body, command=self._list.yview, width=SCROLL_W, bg=CARD)
+            self._sbar = RoundBar(body, command=self._list.yview, width=SCROLL_W, bg=palette.surface,
+                                  track="#E6EBF2" if palette is profiles.POLICE_PALETTE else palette.selection)
             self._list.configure(yscrollcommand=self._sbar.set)
-            self._home = tk.Frame(self._list, bg=CARD)
+            self._home = tk.Frame(self._list, bg=palette.surface)
             self._home.pack_propagate(False)
             self._win = self._list.create_window((0, 0), window=self._home, anchor="nw")
             self._list.configure(yscrollcommand=self._on_list_scroll)
@@ -1856,8 +1962,9 @@ class ChargeField(tk.Frame):
         self._popup.attributes("-topmost", True)
 
     def _style_rows(self):
+        palette = institution_palette(self)
         for row in self._rows:
-            bg = "#EDF1F6" if getattr(row, "_index", -1) == self._active else CARD
+            bg = palette.tint if getattr(row, "_index", -1) == self._active else palette.surface
             row.configure(bg=bg)
             row._title.configure(bg=bg)
             row._code.configure(bg=bg)
@@ -1994,11 +2101,11 @@ class SuspectRow(tk.Frame):
         self.dob = RoundInput(dob_box, hint="MM/DD/YYYY", on_change=on_change, width=128)
         self.dob.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self.cal_btn = tk.Button(
-            dob_box, image=get_calendar_icon(), bg=CARD, bd=0, relief=tk.FLAT,
-            activebackground="#EDF1F6", cursor="hand2", padx=2, pady=0,
+            dob_box, bg=CARD, bd=0, relief=tk.FLAT, cursor="hand2", padx=2, pady=0,
             command=self.open_calendar,
         )
         self.cal_btn.pack(side=tk.LEFT, padx=(4, 0))
+        self._apply_palette(institution_palette(self))
         self.dob.widget.bind("<FocusOut>", self._dob_changed, add="+")
 
         self.charges = ChargeField(self, on_change=on_change, width=160, library=library)
@@ -2012,6 +2119,9 @@ class SuspectRow(tk.Frame):
         self.remove_btn.grid(row=0, column=5, sticky="e")
         bind_hover_reveal(self, self.remove_btn)
         self.bind("<Configure>", self._reflow)
+
+    def _apply_palette(self, palette):
+        self.cal_btn.configure(image=get_calendar_icon(self, palette), activebackground=palette.tint)
 
     def _reflow(self, event):
         dob_box = self.dob.master
@@ -2077,6 +2187,17 @@ class SuspectRow(tk.Frame):
         self.charges.set(charges)
 
 
+class AddRowButton(tk.Button):
+    def __init__(self, parent, text, command):
+        super().__init__(parent, text=text, command=command, font=(UI_FONT, 10, "bold"),
+                         bd=0, relief=tk.FLAT, cursor="hand2", padx=12, pady=4)
+        self._apply_palette(institution_palette(self))
+
+    def _apply_palette(self, palette):
+        active = "#DCE6F0" if palette is profiles.POLICE_PALETTE else palette.selection
+        self.configure(bg=palette.tint, fg=palette.primary, activebackground=active)
+
+
 class SuspectsEditor(tk.Frame):
     def __init__(self, parent, on_change, library=None):
         self.library = library
@@ -2089,11 +2210,7 @@ class SuspectsEditor(tk.Frame):
         tk.Label(bar, text="可添加多名嫌疑人，右侧预览与导出文档同步", font=(UI_FONT, 9),
                  bg=CARD, fg=MUTED).pack(side=tk.LEFT)
 
-        self.add_btn = tk.Button(
-            bar, text="＋ 添加嫌疑人", font=(UI_FONT, 10, "bold"), bg="#EDF1F6", fg=NAVY,
-            bd=0, relief=tk.FLAT, activebackground="#DCE6F0", cursor="hand2",
-            padx=12, pady=4, command=self.add_row,
-        )
+        self.add_btn = AddRowButton(bar, "＋ 添加嫌疑人", self.add_row)
         self.add_btn.pack(side=tk.RIGHT)
 
         self.container = tk.Frame(self, bg=CARD)
@@ -2208,11 +2325,7 @@ class PersonEditor(tk.Frame):
         tk.Label(bar, text="可添加多名涉案警员，右侧预览与导出同步", font=(UI_FONT, 9),
                  bg=CARD, fg=MUTED).pack(side=tk.LEFT)
 
-        tk.Button(
-            bar, text="＋ 添加警员", font=(UI_FONT, 10, "bold"), bg="#EDF1F6", fg=NAVY,
-            bd=0, relief=tk.FLAT, activebackground="#DCE6F0", cursor="hand2",
-            padx=12, pady=4, command=self.add_row,
-        ).pack(side=tk.RIGHT)
+        AddRowButton(bar, "＋ 添加警员", self.add_row).pack(side=tk.RIGHT)
 
         self.container = tk.Frame(self, bg=CARD)
         self.container.pack(fill=tk.X)
@@ -2319,11 +2432,7 @@ class PartyEditor(tk.Frame):
         tk.Label(bar, text="可选择身份并添加多人，右侧预览与导出同步", font=(UI_FONT, 9),
                  bg=CARD, fg=MUTED).pack(side=tk.LEFT)
 
-        tk.Button(
-            bar, text="＋ 添加人员", font=(UI_FONT, 10, "bold"), bg="#EDF1F6", fg=NAVY,
-            bd=0, relief=tk.FLAT, activebackground="#DCE6F0", cursor="hand2",
-            padx=12, pady=4, command=self.add_row,
-        ).pack(side=tk.RIGHT)
+        AddRowButton(bar, "＋ 添加人员", self.add_row).pack(side=tk.RIGHT)
 
         self.container = tk.Frame(self, bg=CARD)
         self.container.pack(fill=tk.X)
@@ -2693,7 +2802,8 @@ def play_opening_animation(root, on_complete):
 # ---------------------------------------------------------------- 主程序
 
 class ReportApp:
-    def __init__(self, root: tk.Tk, *, animate_startup=False, check_updates_on_startup=False, catalog=None):
+    def __init__(self, root: tk.Tk, *, animate_startup=False, check_updates_on_startup=False,
+                 catalog=None):
         self.root = root
         self.catalog = catalog if catalog is not None else profiles.PublishedCatalog()
         self._check_updates_on_startup = check_updates_on_startup
@@ -2701,15 +2811,21 @@ class ReportApp:
         self.fields = {}
         self.last_dir = os.path.join(os.path.expanduser("~"), "Desktop")
         available = self.catalog.load()
+        if not available:
+            raise ValueError("机构清单没有可用的配置。")
         self.profile = available.get(profiles.DEFAULT.short) or next(iter(available.values()))
+        self.root.institution_palette = self.profile.palette
         self.department = self.profile.departments[0]
         self.logo_path = logo_path(self.profile, self.catalog)
         self.library = rx.load_penal_code(self.catalog.common_library)
         self.library_fallback = False
 
         self.root.title(f"{APP_NAME}  |  {APP_NAME_EN}")
-        self.root.geometry("1500x940")
-        self.root.minsize(1220, 760)
+        screen_w, screen_h = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        width, height = min(1500, screen_w), min(940, screen_h)
+        x, y = (screen_w - width) // 2, (screen_h - height) // 2
+        self.root.geometry(f"{width}x{height}+{x}+{y}")
+        self.root.minsize(min(1220, width), min(760, height))
         self.root.configure(bg=BG)
         self._set_icon()
         self._init_style()
@@ -2723,9 +2839,10 @@ class ReportApp:
         parent = self.root
         if switching:
             parent = tk.Toplevel(self.root)
+            parent.withdraw()
             parent.title("切换机构与部门")
             parent.transient(self.root)
-            parent.grab_set()
+            parent.configure(bg=self.profile.palette.workspace)
 
         def enter(profile, department):
             if not self._apply_profile(profile, department, parent):
@@ -2736,10 +2853,15 @@ class ReportApp:
                 entry.destroy()
 
         department = self.dept_var.get() if switching else self.department
-        entry = InstitutionEntry(parent, self.profile, department, enter,
-                                 parent.destroy if switching else None, catalog=self.catalog)
+        entry = InstitutionEntry(parent, self.profile, department, enter, parent.destroy if switching else None,
+                                 combo_class=RoundCombo, catalog=self.catalog)
         if switching:
-            entry.pack()
+            entry.pack(padx=20, pady=20)
+            parent.resizable(False, False)
+            parent.bind("<Escape>", lambda _event: parent.destroy(), add="+")
+            center_over(parent, self.root)
+            parent.deiconify()
+            parent.grab_set()
         else:
             entry.place(relx=0.5, rely=0.5, anchor="center")
 
@@ -2776,10 +2898,14 @@ class ReportApp:
         self.department = department
         self.library = library
         self.library_fallback = fallback
+        previous_palette = self.root.institution_palette
+        self.root.institution_palette = profile.palette
         if not hasattr(self, "preview"):
             self._show_form()
             return True
         self._refresh_header()
+        if previous_palette != profile.palette:
+            self._sync_palette()
         self.preview.logo_path = self.logo_path
         self.dept_combo.close()
         self.dept_combo.values = list(profile.departments)
@@ -2795,7 +2921,7 @@ class ReportApp:
         elif replace_prefix:
             case.set(profile.prefix + number[len(old_prefix):])
         self.status_var.set(f"当前机构：{profile.short} · {department}")
-        self.schedule_preview()
+        self.preview.schedule(0)
         return True
 
     def _show_form(self):
@@ -3092,26 +3218,41 @@ class ReportApp:
 
     def _init_style(self):
         style = ttk.Style(self.root)
+        palette = self.profile.palette
         try:
             style.theme_use("clam")
         except tk.TclError:
             pass
-        style.configure("Enter.TButton", font=(FONT_CN, 11, "bold"), background=NAVY,
-                        foreground=CARD, padding=10, borderwidth=0)
-        style.map("Enter.TButton", background=[("active", INK)])
+        style.configure("Enter.TButton", font=(UI_FONT, 11, "bold"), background=palette.primary,
+                        foreground=CARD, padding=(16, 10), borderwidth=0, focuscolor=CARD)
+        style.map("Enter.TButton", background=[("pressed", palette.primary), ("active", palette.interaction)])
         style.configure(
             "Update.TButton",
             font=(UI_FONT, 10), padding=(14, 5), width=-12,
             foreground=TEXT, background=CARD, bordercolor=BORDER,
             lightcolor=BORDER, darkcolor=BORDER, borderwidth=1,
-            relief=tk.SOLID, focuscolor=NAVY,
+            relief=tk.SOLID, focuscolor=palette.primary,
         )
         style.map(
             "Update.TButton",
             background=[("disabled", BG), ("pressed", PREVIEW_BG), ("active", BG)],
             foreground=[("disabled", MUTED)],
-            bordercolor=[("focus", "!disabled", NAVY)],
+            bordercolor=[("focus", "!disabled", palette.primary)],
         )
+        style.configure("Institution.Card.TFrame", background=CARD, bordercolor=BORDER,
+                        lightcolor=BORDER, darkcolor=BORDER, borderwidth=1, relief=tk.SOLID)
+        style.configure("Institution.Badge.TFrame", background=BG)
+        style.configure("Institution.Navy.TFrame", background=palette.primary)
+        style.configure("Institution.Gold.TFrame", background=palette.accent)
+        style.configure("Institution.TLabel", font=(UI_FONT, 10), background=CARD, foreground=TEXT)
+        style.configure("Institution.Title.TLabel", font=(FONT_CN, 19, "bold"), background=CARD, foreground=palette.primary)
+        style.configure("Institution.Subtitle.TLabel", font=(FONT_EN, 11), background=CARD, foreground=MUTED)
+        style.configure("Institution.Status.TLabel", font=(UI_FONT, 10), background=CARD, foreground=MUTED)
+        style.configure("Institution.Notice.TLabel", font=(UI_FONT, 10), background=CARD, foreground="#994500")
+        style.configure("Institution.Badge.TLabel", font=(UI_FONT, 14, "bold"), background=BG, foreground=palette.primary)
+        style.configure("Institution.TEntry", font=(UI_FONT, 11), padding=(10, 6), fieldbackground=CARD,
+                        foreground=TEXT, background=CARD, bordercolor=BORDER,
+                        lightcolor=CARD, darkcolor=CARD, selectbackground=PREVIEW_BG, selectforeground=TEXT)
         style.configure(
             "LSPD.Vertical.TScrollbar",
             background="#C8D2DD", troughcolor=PREVIEW_BG, bordercolor=PREVIEW_BG,
@@ -3123,7 +3264,7 @@ class ReportApp:
         self._build_header()
         self._build_footer()
         self._build_main()
-        self._sync_format_styles()
+        self._sync_palette()
         self.root.bind("<Control-s>", lambda _e: self.export_report())
         self.root.bind("<Control-S>", lambda _e: self.export_report())
 
@@ -3143,11 +3284,15 @@ class ReportApp:
 
         right = tk.Frame(inner, bg=CARD)
         right.pack(side=tk.RIGHT)
-        self.version_label = tk.Label(right, font=(FONT_EN, 10), bg=CARD, fg=NAVY)
+        self.version_label = tk.Label(right, font=(FONT_EN, 10), bg=CARD, fg=self.profile.palette.primary)
         self.version_label.pack(anchor="e")
         self._refresh_header()
-        tk.Label(right, text="PDF / PNG / TXT / DOCX", font=(UI_FONT, 9), bg=CARD, fg=MUTED).pack(anchor="e", pady=(2, 0))
-        tk.Label(right, text="OwenSalah-sk / OwenTydon", font=(FONT_EN, 8), bg=CARD, fg=MUTED).pack(anchor="e", pady=(3, 0))
+        formats = tk.Label(right, text="PDF / PNG / TXT / DOCX", font=(UI_FONT, 9), bg=CARD, fg=MUTED)
+        formats.pack(anchor="e", pady=(2, 0))
+        credits = tk.Label(right, text="OwenSalah-sk / OwenTydon", font=(FONT_EN, 8), bg=CARD, fg=MUTED)
+        credits.pack(anchor="e", pady=(3, 0))
+        self.header_frames = (header, inner, titles, right)
+        self.header_details = (self.title_en, formats, credits)
 
         self.update_button = ttk.Button(
             inner, text="检查更新", style="Update.TButton",
@@ -3158,14 +3303,15 @@ class ReportApp:
                    command=self._show_entry).pack(side=tk.RIGHT, padx=(0, 12))
         titles.pack(side=tk.LEFT)
 
-        tk.Frame(self.root, bg=NAVY, height=2).pack(fill=tk.X)
-        tk.Frame(self.root, bg=GOLD, height=1).pack(fill=tk.X)
+        self.header_rule = tk.Frame(self.root, height=2)
+        self.header_rule.pack(fill=tk.X)
+        self.header_accent = tk.Frame(self.root, height=1)
+        self.header_accent.pack(fill=tk.X)
 
     def _refresh_header(self):
-        title = f"{self.profile.name_cn}报告填写器"
         english = f"{self.profile.name_en.upper()} · REPORT GENERATOR"
-        self.root.title(f"{title}  |  {english}")
-        self.title_cn.configure(text=title)
+        self.root.title(f"{APP_NAME}  |  {self.profile.name_cn}")
+        self.title_cn.configure(text=APP_NAME)
         self.title_en.configure(text=english)
         warning = " · 专属库不可用，临时使用公共库" if self.library_fallback else ""
         self.version_label.configure(text=f"{self.profile.short} · {APP_VERSION}{warning}")
@@ -3174,7 +3320,9 @@ class ReportApp:
         if badge_path:
             with Image.open(badge_path) as image:
                 self.logo_image = ImageTk.PhotoImage(image.convert("RGBA").resize((46, 46), Image.LANCZOS))
-        self.badge.configure(image=self.logo_image or "")
+        palette = self.profile.palette
+        badge_bg = palette.surface if self.logo_image or palette is profiles.POLICE_PALETTE else palette.primary
+        self.badge.configure(image=self.logo_image or "", bg=badge_bg)
         self.badge.pack_configure(padx=(0, 12 if self.logo_image else 0))
 
     def _build_main(self):
@@ -3224,6 +3372,7 @@ class ReportApp:
         self.root.bind("<Button-1>", self._form_click, add="+")
         self.root.bind("<MouseWheel>", self._wheel_anywhere, add="+")
         self.root.bind("<FocusOut>", self._on_root_focus_out, add="+")
+        self.root.bind("<Map>", self._theme_new_widget, add="+")
         self.root.after(120, self._start_focus)
 
     def _on_root_focus_out(self, event):
@@ -3323,16 +3472,17 @@ class ReportApp:
         body = tk.Frame(canvas, bg=CARD, padx=padx, pady=pady)
         win = canvas.create_window(6, 4, window=body, anchor="nw")
         bg_item = canvas.create_image(0, 0, anchor="nw")
-        state = {"size": None}
+        state = {"size": None, "watch": None}
 
         def redraw(_event=None):
             w = canvas.winfo_width()
             h = body.winfo_reqheight()
             if w < 20 or h < 20:
                 return
-            if state["size"] != (w, h):
-                state["size"] = (w, h)
-                state["photo"] = card_photo(w, h + 16, radius)
+            palette = self.profile.palette
+            if state["size"] != (w, h, palette):
+                state["size"] = (w, h, palette)
+                state["photo"] = card_photo(w, h + 16, radius, palette=palette)
                 canvas.itemconfigure(bg_item, image=state["photo"])
                 canvas.configure(height=h + 16)
                 canvas.tag_lower(bg_item)
@@ -3340,14 +3490,20 @@ class ReportApp:
 
         body.bind("<Configure>", redraw)
         canvas.bind("<Configure>", redraw)
+        canvas._apply_palette = lambda _palette: redraw()
 
         def watch():
             if not canvas.winfo_exists():
                 return
             redraw()
-            canvas.after(200, watch)
+            state["watch"] = canvas.after(200, watch)
 
-        canvas.after(60, watch)
+        def stop_watching(event):
+            if event.widget == canvas and state["watch"] is not None:
+                canvas.after_cancel(state["watch"])
+
+        canvas.bind("<Destroy>", stop_watching, add="+")
+        state["watch"] = canvas.after(60, watch)
         return body
 
     def _card(self):
@@ -3494,15 +3650,15 @@ class ReportApp:
         right.pack(side=tk.RIGHT)
 
         self.export_btn = tk.Button(
-            right, text="导出报告", font=(UI_FONT, 11, "bold"), bg=NAVY, fg="#FFFFFF",
-            activebackground=NAVY_SOFT, activeforeground="#FFFFFF", relief=tk.FLAT, bd=0,
+            right, text="导出报告", font=(UI_FONT, 11, "bold"), fg="#FFFFFF",
+            activeforeground="#FFFFFF", relief=tk.FLAT, bd=0,
             padx=22, pady=7, cursor="hand2", command=self.export_report, width=8,
             disabledforeground="#FFFFFF",
         )
         self.export_btn.pack(side=tk.RIGHT)
-        self.export_btn.bind("<Enter>", lambda _e: self.export_btn.configure(bg=NAVY_SOFT)
+        self.export_btn.bind("<Enter>", lambda _e: self.export_btn.configure(bg=self.profile.palette.interaction)
                              if str(self.export_btn["state"]) == "normal" else None)
-        self.export_btn.bind("<Leave>", lambda _e: self.export_btn.configure(bg=NAVY)
+        self.export_btn.bind("<Leave>", lambda _e: self.export_btn.configure(bg=self.profile.palette.primary)
                              if str(self.export_btn["state"]) == "normal" else None)
 
         for text, cmd in (("清空", self.clear_form), ("示例", self.fill_sample)):
@@ -3518,21 +3674,63 @@ class ReportApp:
                  anchor="w", padx=20).pack(fill=tk.X, pady=(0, 6))
 
     # ------------------------------------------------------------ 样式联动
+    def _theme_new_widget(self, event):
+        if not hasattr(event.widget, "_surface_colors"):
+            apply_surface_palette(event.widget, self.profile.palette)
+
+    def _sync_palette(self):
+        palette = self.profile.palette
+        self.root.configure(bg=palette.workspace)
+        self.preview._hint.configure(bg=palette.preview)
+        self.header_rule.configure(bg=palette.primary)
+        self.header_accent.configure(bg=palette.accent)
+        self.export_btn.configure(bg=palette.interaction if self.export_btn["state"] == tk.DISABLED
+                                  else palette.primary, activebackground=palette.interaction)
+        style = ttk.Style(self.root)
+        style.configure("Update.TButton", focuscolor=palette.primary, background=palette.surface,
+                        bordercolor=palette.outline, lightcolor=palette.outline, darkcolor=palette.outline)
+        style.map("Update.TButton", bordercolor=[("focus", "!disabled", palette.primary)],
+                  background=[("disabled", palette.workspace), ("pressed", palette.preview), ("active", palette.workspace)])
+
+        def refresh_children(parent):
+            for widget in parent.winfo_children():
+                if isinstance(widget, (tk.Toplevel, InstitutionEntry)):
+                    continue
+                apply_surface_palette(widget, palette)
+                apply_palette = getattr(widget, "_apply_palette", None)
+                if apply_palette is not None:
+                    apply_palette(palette)
+                refresh_children(widget)
+
+        refresh_children(self.root)
+        self._sync_format_styles()
+        original = palette is profiles.POLICE_PALETTE
+        header_bg = CARD if original else palette.primary
+        for frame in self.header_frames:
+            frame.configure(bg=header_bg)
+        self.badge.configure(bg=palette.surface if self.logo_image else header_bg)
+        self.title_cn.configure(bg=header_bg, fg=INK if original else CARD)
+        self.version_label.configure(bg=header_bg, fg=palette.primary if original else palette.accent)
+        for label in self.header_details:
+            label.configure(bg=header_bg, fg=MUTED if original else palette.selection)
+
     def _hover_fmt(self, fmt, on):
         if self.fmt_var.get() == fmt:
             return
         for btn, value in self.fmt_buttons:
             if value == fmt:
-                btn.configure(bg="#EDF1F6" if on else CARD)
+                btn.configure(bg=self.profile.palette.tint if on else self.profile.palette.surface)
 
     def _sync_format_styles(self):
+        palette = self.profile.palette
         for btn, value in self.fmt_buttons:
             if value == self.fmt_var.get():
-                btn.configure(bg=NAVY, fg="#FFFFFF", selectcolor=NAVY, activebackground=NAVY,
-                              activeforeground="#FFFFFF", highlightbackground=NAVY, highlightcolor=NAVY)
+                btn.configure(bg=palette.primary, fg="#FFFFFF", selectcolor=palette.primary,
+                              activebackground=palette.primary, activeforeground="#FFFFFF",
+                              highlightbackground=palette.primary, highlightcolor=palette.primary)
             else:
-                btn.configure(bg=CARD, fg=MUTED, selectcolor=CARD, activebackground="#EDF1F6",
-                              activeforeground=TEXT, highlightbackground=BORDER, highlightcolor=NAVY)
+                btn.configure(bg=palette.surface, fg=MUTED, selectcolor=palette.surface, activebackground=palette.tint,
+                              activeforeground=TEXT, highlightbackground=palette.outline, highlightcolor=palette.primary)
 
     # ------------------------------------------------------------ 数据
     def _start_focus(self):
@@ -3666,10 +3864,10 @@ class ReportApp:
                 pass
             self._spin_job = None
         if not busy:
-            self.export_btn.configure(state=tk.NORMAL, text="导出报告", bg=NAVY)
+            self.export_btn.configure(state=tk.NORMAL, text="导出报告", bg=self.profile.palette.primary)
             return
 
-        self.export_btn.configure(state=tk.DISABLED, bg=NAVY_SOFT)
+        self.export_btn.configure(state=tk.DISABLED, bg=self.profile.palette.interaction)
         self._spin = 0
 
         def tick():
