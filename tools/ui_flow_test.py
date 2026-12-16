@@ -61,6 +61,17 @@ catalog_path.write_text(json.dumps({
 }, ensure_ascii=False), encoding="utf-8")
 root = tk.Tk()
 root.tk.call("tk", "scaling", 1.2)
+
+standalone_charges = app.ChargeField(root)
+standalone_suspects = app.SuspectsEditor(root, on_change=lambda: None)
+default_library = rx.load_penal_code()
+check("default charge library works outside ReportApp",
+      bool(default_library) and standalone_charges.library == default_library)
+check("standalone suspects use the default charge library",
+      standalone_suspects.add_row(focus=False).charges.library == default_library)
+standalone_charges.destroy()
+standalone_suspects.destroy()
+
 ui = app.ReportApp(root, catalog=profiles.PublishedCatalog(catalog_path))
 root.update()
 

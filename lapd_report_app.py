@@ -1482,7 +1482,7 @@ class ChargeField(tk.Frame):
     def __init__(self, parent, on_change=None, width=320, library=None):
         super().__init__(parent, bg=CARD)
         self.on_change = on_change
-        self.library = rx.load_penal_code(self.catalog.common_library) if library is None else library
+        self.library = rx.load_penal_code() if library is None else library
         self.tags = []
         self._items = []
         self._photos = []
@@ -2704,7 +2704,7 @@ class ReportApp:
         self.profile = available.get(profiles.DEFAULT.short) or next(iter(available.values()))
         self.department = self.profile.departments[0]
         self.logo_path = logo_path(self.profile, self.catalog)
-        self.library = rx.load_penal_code()
+        self.library = rx.load_penal_code(self.catalog.common_library)
         self.library_fallback = False
 
         self.root.title(f"{APP_NAME}  |  {APP_NAME_EN}")
