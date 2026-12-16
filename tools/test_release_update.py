@@ -49,8 +49,8 @@ class ReleaseUpdateTest(unittest.TestCase):
         self.assertEqual(update.version, "v0.1.10")
         self.assertEqual(
             update.download_url,
-            "https://github.com/OwenSalah-sk/lapd-report-filler/releases/download/"
-            "v0.1.10/LAPD-Report-Filler-windows-x64.exe",
+            "https://github.com/OwenSalah-sk/eosa-report-generator/releases/download/"
+            "v0.1.10/EOSA-Report-Generator-windows-x64.exe",
         )
         self.assertEqual(update.size, 123456)
         self.assertEqual(update.sha256, digest)

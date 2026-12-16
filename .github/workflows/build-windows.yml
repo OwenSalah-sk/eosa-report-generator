@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 15
     env:
       PYTHONUTF8: "1"
-      APP_NAME: LAPD-Report-Filler-windows-x64
+      APP_NAME: EOSA-Report-Generator-windows-x64
 
     steps:
       - uses: actions/checkout@v6
@@ -57,7 +57,7 @@ jobs:
       - name: Verify packaged institution entry, form and update button
         run: |
           $exe = "dist/$env:APP_NAME.exe"
-          $smokeLog = Join-Path $env:RUNNER_TEMP "lapd-smoke-test.log"
+          $smokeLog = Join-Path $env:RUNNER_TEMP "eosa-smoke-test.log"
           if (Test-Path $smokeLog) { Remove-Item $smokeLog -Force }
           $env:LAPD_SMOKE_LOG = $smokeLog
           $launcher = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -PassThru

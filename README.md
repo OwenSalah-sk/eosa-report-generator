@@ -1,14 +1,21 @@
-# 执法机构报告填写器 / Law Enforcement Report Generator
+# EOSA 执法机构报告填写器 / EOSA Report Generator
 
-面向 **FiveM 角色扮演**的 Windows 桌面工具，帮助扮演警员等公职角色的玩家，按统一格式快速填写游戏内案件与事件报告。左侧填写，右侧实时预览 A4 版式，可导出 **PDF、PNG、TXT、DOCX**。
+面向 **FiveM 执法角色扮演**的 Windows 桌面工具。启动时播放 EOSA 开场动画，窗口和任务栏使用 EOSA 图标。
+
+- **机构与部门**　内置 LAPD、LSPD、LASD、LSSD、CHP、SAHP 六个机构，共 84 个预设部门。机构、部门和专属徽章由只读发布清单管理。界面与导出报告按警局、治安局、公路巡警自动切换三套配色。
+- **填写与预览**　左侧录入案件，右侧实时预览 A4 页面。支持缩放和拖拽平移，渲染时限制像素总量，避免高倍率预览占用过多内存。
+- **法条检索**　内置《圣安地列斯州法典》464 条双语条款索引，可按标题、法典名称或编号检索。
+- **导出与更新**　支持 PDF、PNG、DOCX、TXT 四种格式。除纯文本外，可添加文字和图片水印。Windows 发布版支持在应用内检查、下载、校验并自动安装更新。
 
 可记录案件编号、部门与警员、嫌疑人与相关人员、涉案财物或车辆、案情和处置。报告采用中英双语栏目，具体填写要求以所在服务器的角色扮演规范为准。项目适用于虚构游戏场景，由社区独立维护。
 
 ## 开始使用
 
-Windows x64 用户可从 [Releases](https://github.com/OwenSalah-sk/lapd-report-filler/releases/latest) 下载 `LAPD-Report-Filler-windows-x64.exe`，双击即可启动，无需安装 Python。
+Windows x64 用户可从 [Releases](https://github.com/OwenSalah-sk/eosa-report-generator/releases/latest) 下载 `EOSA-Report-Generator-windows-x64.exe`，双击即可启动，无需安装 Python。
 
-从 `v0.2.0` 起，应用支持在软件内直接下载、校验并自动安装更新（无需跳转浏览器打开 GitHub）：启动后在后台检查正式版，也可点右上角的「检查更新」；确认后会在软件内显示下载进度，完成后自动替换当前 EXE 并重启。
+**旧版升级提示**　从 `v0.3.1` 起，发布附件使用 EOSA 新文件名。仍按旧文件名查找更新的版本需从上方 Releases 手动下载新版，退出旧程序后运行新文件。
+
+新版启动后在后台检查正式版，也可点右上角的「检查更新」；确认后会在软件内显示下载进度，完成后自动替换当前 EXE 并重启。
 
 在 Windows 安装带 Tcl/Tk 的 Python，然后在项目目录运行：
 
@@ -32,13 +39,13 @@ python lapd_report_app.py
 | 区域 | 说明 |
 | --- | --- |
 | 顶部 | 中英文标题；右侧显示当前版本、更新入口与可导出格式 |
-| 左侧表单 | 分 01 案件信息 / 02 所属部门与人员 / 03 涉案嫌疑人 / 04 目击者·报案人·受害人 / 05 案情详情，内容超出窗口时整列滚动 |
+| 左侧表单 | 分 01 案件信息 / 02 所属部门与人员 / 03 涉案嫌疑人 / 04 目击者·报案人·受害人 / 05 案情详情 / 06 水印，内容超出窗口时整列滚动 |
 | 右侧预览 | 按 A4 比例实时渲染整页报告，与 PDF / PNG 导出同一版式，带缩放与滚动 |
 | 底部工具条 | 四格式切换、示例、清空、导出报告、状态提示 |
 
 交互细节：
 
-- 所有输入框为圆角（8px）描边样式，聚焦时描边由浅灰变深蓝；板块卡片统一 12px 圆角 + 柔和投影，圆角只分这两级
+- 所有输入框为圆角（8px）描边样式，聚焦时描边由浅灰变为主题色；板块卡片统一 12px 圆角 + 柔和投影，圆角只分这两级
 - 全站字体为方正小标宋简体（缺字体时自动回退微软雅黑 / 宋体），英文与数字用 Times New Roman；主标题 19px 纯黑加粗、板块标题 13px 纯黑加粗、字段标签 9px 纯黑常规、正文与输入 11px
 - 次要文字统一 #737373（白底对比度 4.7:1，达到 WCAG AA），标题纯黑 #000000，正文 #171717
 - 三处滚动条（左侧表单、右侧预览、罪名候选列表）都是自绘胶囊条：整宽 16px、轨道与滑块同宽 12px 严丝合缝、圆角半圆端头、悬停加深
@@ -48,7 +55,7 @@ python lapd_report_app.py
 - 罪名胶囊按字数自适应宽度，单枚最宽不超过半行，所以短罪名一行能并排两个；特别长的罪名独占一行完整显示
 - 字段标签（案件编号、事发时间、案件类别…）用约 72% 的半透明浅底 + 加粗放大区分：标签列一眼可辨，底层水印仍能透出来，不会遮成一块白
 - 预览、PNG、PDF 和 DOCX 支持文字水印与图片水印两种，各自独立开关。在「06 水印」输入文字后，文字以 15% 不透明度、30° 倾斜平铺，并通过蒙版膨胀加粗 1px，兼容 Pillow 的内置位图字体；同一个卡片里勾选「添加徽章底图水印」，页面中央再压一枚 20% 不透明度的徽章图片，不勾选则页面不带任何底图。勾选框可 Tab 聚焦、空格或回车切换。两项都同步作用于右侧预览与 PNG / PDF / DOCX 导出，TXT 为纯文本不带水印。
-- 日期字段右侧带日历按钮，点开为下拉日历表（可翻月、今日高亮、选中深蓝，底部有「今天」一键回填当日日期）；日期下方常驻 `MM/DD/YYYY` 预览行，支持 `2026-12-10`、`12/10/26`、`12-10-2026` 等写法，输入后自动规范为 `12/10/2026`；时间支持 `2240 → 22:40`
+- 日期字段右侧带日历按钮，点开为下拉日历表（可翻月、今日高亮、选中项高亮，底部有「今天」一键回填当日日期）；日期下方常驻 `MM/DD/YYYY` 预览行，支持 `2026-12-10`、`12/10/26`、`12-10-2026` 等写法，输入后自动规范为 `12/10/2026`；时间支持 `2240 → 22:40`
 - 候选列表与输入框之间固定留 56 px 空位，避免挡住中文输入法的候选条；输入框靠近窗口底部时列表自动翻到输入框上方显示
 - 拖动两栏之间的把手可调整左右宽度，双击把手可将表单恢复到默认宽度 730 px
 - 排版节奏：字段标签距输入框 6 px，字段组之间留 18 px；同级多行（人员 / 嫌疑人 / 当事人）只用留白分隔、不画横线，板块之间才有一条极淡的 hairline
@@ -62,12 +69,12 @@ python lapd_report_app.py
 - 04 的「目击者 / 报案人、受害人」每行先选身份（目击者 / 报案人 / 受害人）再填姓名和性别，可增删；导出时报案人与受害人并入「报案人 / 受害人」栏并标注身份与性别，目击者单列并带性别
 - 「涉案嫌疑人」可点「＋ 添加嫌疑人」增加到 10 行，每行含序号、姓名、性别、出生日期（点右侧日历图标弹月历选日，手动输入失焦也会自动规范为 MM/DD/YYYY）、罪名 / 状态、删除按钮。左栏较窄时，出生日期和罪名会排到下一行。删行后序号自动重排，全部清空时保留一行空行。
 
-## 字段（以默认 LSPD 为例）
+## 字段（以 LSPD 为例）
 
 | 区域 | 字段 |
 | --- | --- |
 | 案件信息 | 案件编号 DR#、案件类别、事发时间、报告时间、事发地点、辖区 / 分区 |
-| 所属部门 | 下拉选择（中英双语）：中央行动局 Central Bureau、西部行动局 West Bureau、侦探局 Detective Bureau、反恐与特别行动局 Counter-Terrorism and Special Operations Bureau、帮派与毒品司 Gang and Narcotics Division、空中支援司 Air Support Division、武力使用调查司 Force Investigation Division、内务调查处 Internal Affairs Division |
+| 所属部门 | 下拉选择（中英双语），例如中央行动局 Central Bureau、西部行动局 West Bureau、侦探局 Detective Bureau、反恐与特别行动局 Counter-Terrorism and Special Operations Bureau、帮派与毒品司 Gang and Narcotics Division、空中支援司 Air Support Division、武力使用调查司 Force Investigation Division、内务调查处 Internal Affairs Division |
 | 涉案警员 | 可多条：姓名、性别（男 male / 女 female 下拉）、警员编号（可增删） |
 | 当事人 | 可多条：身份（目击者 / 报案人 / 受害人）+ 姓名 + 性别（可增删） |
 | 涉案嫌疑人 | 可多条：姓名、性别、出生日期 DOB、罪名 / 状态（法条联想 + 多选标签，带条款号） |
@@ -91,13 +98,13 @@ python lapd_report_app.py
 lapd_report_app.py   表单、交互与预览
 report_export.py     PDF、PNG、TXT 和 DOCX 的渲染与导出
 release_update.py    GitHub Release 检查、软件内下载校验与自动覆盖安装
-assets/              自备素材的文件名和放置说明
+assets/              机构清单、徽章、法条、图标和开场动画
 示例输出/            空白报告示例，开发脚本也可在此生成预览
 tools/               开发自检与截图工具
-打包exe.bat          Windows 打包脚本，支持自备图标
+打包exe.bat          Windows 打包脚本，使用内置 EOSA 图标
 ```
 
-## 自备法条库与视觉资源
+## 内置法条库与视觉资源
 
 软件自带徽章与《圣安地列斯州法典》条款索引，可按中英文标题、法典名称或条款编号搜索与多选。也可输入自定义罪名后按 Enter。发布资源格式见 [assets/README.md](assets/README.md)。原压缩包的法条库整理自 [EOSA WIKI](https://www.yuque.com/eosawiki/eosa/xidfk8gifgapog91)。
 
@@ -105,13 +112,13 @@ tools/               开发自检与截图工具
 
 安装依赖后，可双击 `打包exe.bat` 生成公开版 Windows 可执行文件。打包脚本与 GitHub Actions 均按固定清单收录发布资源。EXE、Windows 窗口标题栏和任务栏使用内置的 `assets/eosa-app.ico` 图标。
 
-生成文件位于 `dist/`。依赖见 [requirements.txt](requirements.txt)。
+本地脚本生成 `dist/EOSA执法机构报告填写器.exe`。依赖见 [requirements.txt](requirements.txt)。
 
-发布时，将 `lapd_report_app.py` 中的 `APP_VERSION` 与 GitHub Release 的版本标签保持一致，并将 Windows 构建产物以 `LAPD-Report-Filler-windows-x64.exe` 上传到正式版。附件可用后，旧版应用即可检测到更新。
+发布时，将 `lapd_report_app.py` 中的 `APP_VERSION` 与 GitHub Release 的版本标签保持一致，并将 Windows 构建产物以 `EOSA-Report-Generator-windows-x64.exe` 上传到正式版。后续正式版请沿用该附件名，以便应用识别更新。
 
 ## 许可
 
 - 原作者 [OwenSalah-sk](https://github.com/OwenSalah-sk)
 - 共同作者 [OwenTydon](https://github.com/OwenTydon)
 
-源码公开，供非商业使用、二次开发和分享。使用原版或修改版均须注明原作者。禁止商业使用，完整条款见 [LICENSE](LICENSE)。提交记录见 [Contributors](https://github.com/OwenSalah-sk/lapd-report-filler/graphs/contributors)。
+源码公开，供非商业使用、二次开发和分享。使用原版或修改版均须注明原作者。禁止商业使用，完整条款见 [LICENSE](LICENSE)。提交记录见 [Contributors](https://github.com/OwenSalah-sk/eosa-report-generator/graphs/contributors)。

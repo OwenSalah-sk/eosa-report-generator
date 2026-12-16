@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""执法机构报告填写器 / Law Enforcement Report Generator
+"""EOSA 执法机构报告填写器 / EOSA Report Generator
 
 左侧填写、右侧实时预览；日期带日历下拉与 MM/DD/YYYY 预览；嫌疑人可增删。
 导出 PDF / PNG / TXT / DOCX。
@@ -42,9 +42,9 @@ from release_update import (
 )
 from report_export import resource_path
 
-APP_NAME = "执法机构报告填写器"
-APP_NAME_EN = "LAW ENFORCEMENT · REPORT GENERATOR"
-APP_VERSION = "v0.2.0"
+APP_NAME = "EOSA 执法机构报告填写器"
+APP_NAME_EN = "EOSA REPORT GENERATOR"
+APP_VERSION = "v0.3.1"
 
 NAVY = profiles.POLICE_PALETTE.primary
 BG = "#F2F5F8"
@@ -2986,7 +2986,7 @@ class ReportApp:
             except UpdateInstallError as exc:
                 messagebox.showwarning("无法自动更新", str(exc), parent=self.root)
                 return
-            dest_dir = Path(tempfile.mkdtemp(prefix="lapd-report-update-"))
+            dest_dir = Path(tempfile.mkdtemp(prefix="eosa-report-update-"))
         else:
             downloads = Path.home() / "Downloads"
             dest_dir = downloads if downloads.is_dir() else Path.cwd()

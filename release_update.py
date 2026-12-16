@@ -15,10 +15,10 @@ from typing import Callable, Optional
 from urllib.request import Request, urlopen
 
 
-REPOSITORY = "OwenSalah-sk/lapd-report-filler"
+REPOSITORY = "OwenSalah-sk/eosa-report-generator"
 LATEST_RELEASE_URL = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 RELEASE_DOWNLOAD_PREFIX = f"https://github.com/{REPOSITORY}/releases/download/"
-WINDOWS_ASSET_NAME = "LAPD-Report-Filler-windows-x64.exe"
+WINDOWS_ASSET_NAME = "EOSA-Report-Generator-windows-x64.exe"
 DOWNLOAD_CHUNK_SIZE = 64 * 1024
 
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
@@ -64,7 +64,7 @@ def _parse_sha256_digest(digest) -> Optional[str]:
 def check_for_update(current_version: str) -> Optional[AvailableUpdate]:
     request = Request(LATEST_RELEASE_URL, headers={
         "Accept": "application/vnd.github+json",
-        "User-Agent": f"LAPD-Report-Filler/{current_version}",
+        "User-Agent": f"EOSA-Report-Generator/{current_version}",
     })
     try:
         with urlopen(request, timeout=8) as response:
@@ -112,7 +112,7 @@ def ensure_writable_install_dir(target_exe: Optional[Path] = None) -> Path:
     target = Path(target_exe if target_exe is not None else sys.executable).resolve()
     parent = target.parent
     try:
-        with tempfile.NamedTemporaryFile(dir=parent, prefix=".lapd-update-probe-", delete=True):
+        with tempfile.NamedTemporaryFile(dir=parent, prefix=".eosa-update-probe-", delete=True):
             pass
     except OSError as exc:
         raise UpdateInstallError(
@@ -138,11 +138,11 @@ def download_update(
     dest_dir.mkdir(parents=True, exist_ok=True)
     safe_version = re.sub(r"[^0-9A-Za-z._-]", "_", update.version) or "latest"
     part_path = dest_dir / f".{WINDOWS_ASSET_NAME}.{os.getpid()}.part"
-    final_path = dest_dir / f"LAPD-Report-Filler-{safe_version}.exe"
+    final_path = dest_dir / f"EOSA-Report-Generator-{safe_version}.exe"
 
     request = Request(update.download_url, headers={
         "Accept": "application/octet-stream",
-        "User-Agent": f"LAPD-Report-Filler/{current_version or 'updater'}",
+        "User-Agent": f"EOSA-Report-Generator/{current_version or 'updater'}",
     })
 
     hasher = hashlib.sha256()
@@ -284,7 +284,7 @@ def install_update(staged_exe: Path, target_exe: Optional[Path] = None) -> Path:
             mode="w",
             encoding="utf-8",
             newline="",
-            prefix="lapd-report-update-",
+            prefix="eosa-report-update-",
             suffix=".bat",
             delete=False,
         ) as handle:

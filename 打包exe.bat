@@ -8,7 +8,7 @@ if not exist "%PY%" set PY=python
 set "ICON=assets\eosa-app.ico"
 
 "%PY%" -m PyInstaller --noconfirm --clean --onefile --windowed ^
-  --name "执法机构报告填写器" ^
+  --name "EOSA执法机构报告填写器" ^
   --icon "%ICON%" ^
   --add-data "assets/institutions.json;assets" ^
   --add-data "assets/default_penal_code.json;assets" ^
