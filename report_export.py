@@ -14,6 +14,7 @@ import os
 import re
 import sys
 from datetime import datetime
+from itertools import zip_longest
 from math import isqrt
 from xml.sax.saxutils import escape
 
@@ -249,20 +250,54 @@ def _value(data: dict, key: str) -> str:
     return text if text else EMPTY
 
 
-def _first_officer(data: dict) -> str:
-    """表单提供签字栏姓名，旧版数据沿用警员姓名栏。"""
-    if "officer_signer" in data:
-        return str(data["officer_signer"] or "").strip() or EMPTY
-    raw = str(data.get("officer_name") or "").strip()
-    for sep in ("；", ";", "、", "/"):
-        if sep in raw:
-            raw = raw.split(sep, 1)[0]
-            break
-    return raw.strip() or EMPTY
+def officer_signatures(data: dict) -> str:
+    """只签原始姓名，跳过仅填警号的记录，不使用旧表单缓存的首人签名。"""
+    if data.get("officers"):
+        names = [str(item.get("name") or "").strip() for item in data["officers"]]
+    else:
+        raw = str(data.get("officer_name") or "").strip()
+        names = re.split("[；;、/]", raw)
+        if len(names) == 1 and data.get("officer_signer"):
+            return str(data["officer_signer"]).strip() or EMPTY
+    return ", ".join(name.strip() for name in names if name.strip() not in ("", EMPTY)) or EMPTY
 
 
-def _pair_rows(profile):
-    return [(profile.case_label, *PAIR_ROWS[0][1:]), *PAIR_ROWS[1:]]
+def officer_rows(officers: list) -> list:
+    """按原顺序配对，避免两列分别换行后姓名与警号错位。"""
+    rows = []
+    for officer in officers:
+        name = str(officer.get("name") or "").strip()
+        serial = str(officer.get("serial") or "").strip()
+        if not name and not serial:
+            continue
+        sex = sex_short(officer.get("sex"))
+        display = name or EMPTY
+        rows.append((f"{display}（{sex}）" if sex else display, serial or EMPTY))
+    return rows
+
+
+def _legacy_officer_rows(data: dict) -> list:
+    # 旧版只保存分号连接的两列，保留空位及较长一列的尾项。
+    names = re.split("[；;]", _value(data, "officer_name"))
+    serials = re.split("[；;]", _value(data, "officer_serial"))
+    return [(name.strip() or EMPTY, serial.strip() or EMPTY)
+            for name, serial in zip_longest(names, serials, fillvalue="")]
+
+
+def _field_rows(data: dict) -> list:
+    """预览及所有导出格式共用同一组字段行，每名警员独占一行。"""
+    profile = data.get("institution", DEFAULT)
+    rows = []
+    for left_label, left_key, right_label, right_key in PAIR_ROWS:
+        if left_key == "case_no":
+            left_label = profile.case_label
+        if left_key == "officer_name":
+            for name, serial in officer_rows(data.get("officers") or []) or _legacy_officer_rows(data):
+                rows.append((left_label, left_key, name, right_label, serial))
+        else:
+            rows.append((left_label, left_key, _value(data, left_key),
+                         right_label, _value(data, right_key)))
+    return rows
 
 
 def _department(data: dict) -> str:
@@ -374,10 +409,10 @@ def build_text(data: dict) -> str:
         "    " + _department(data),
         "",
     ]
-    for left_label, left_key, right_label, right_key in _pair_rows(profile):
-        for label, key in ((left_label, left_key), (right_label, right_key)):
+    for left_label, left_key, left_value, right_label, right_value in _field_rows(data):
+        for label, key, value in ((left_label, left_key, left_value), (right_label, None, right_value)):
             out.append(bi_plain(label, key))
-            out.extend("    " + ln for ln in _wrap_width(_value(data, key), width - 4))
+            out.extend("    " + ln for ln in _wrap_width(value, width - 4))
 
     out.append("")
     out.append(bi_plain(SUSPECT_TITLE))
@@ -410,10 +445,9 @@ def build_text(data: dict) -> str:
 
     out.append("")
     out.append(dash)
-    out.append(
-        "涉案警员签字 - REPORTING OFFICER SIGNATURE: "
-        f"{_first_officer(data)} ______________________"
-    )
+    out.append("涉案警员签字 - REPORTING OFFICER SIGNATURE:")
+    out.extend(_wrap_width(officer_signatures(data), width))
+    out.append("______________________")
     out.append(f"Generated: {_stamp(data)}  |  {profile.footer}")
     return "\n".join(out) + "\n"
 
@@ -600,13 +634,13 @@ def export_pdf(path: str, data: dict, logo_path: str = None) -> str:
 
     # 字段表
     rows = []
-    for left_label, left_key, right_label, right_key in _pair_rows(profile):
+    for left_label, left_key, left_value, right_label, right_value in _field_rows(data):
         rows.append(
             [
                 bi_para(left_label, st_label, 5.2, left_key),
-                Paragraph(esc(_value(data, left_key)), st_value),
+                Paragraph(esc(left_value), st_value),
                 bi_para(right_label, st_label, 5.2),
-                Paragraph(esc(_value(data, right_key)), st_value),
+                Paragraph(esc(right_value), st_value),
             ]
         )
     field_table = Table(rows, colWidths=[27 * mm, 60 * mm, 27 * mm, 60 * mm], repeatRows=0)
@@ -720,15 +754,15 @@ def export_pdf(path: str, data: dict, logo_path: str = None) -> str:
         story.append(KeepTogether(block))
         story.append(Spacer(1, 4 * mm))
 
-    # 签署：仅涉案警员签字，名字取第一名涉案警员
+    # 签署：按填写顺序列出所有有姓名的警员
     story.append(Spacer(1, 3 * mm))
     sign_name = ParagraphStyle("sgnm", fontName=fonts["regular"], fontSize=11,
                                leading=14, textColor=ink)
     sig_data = [
-        [Paragraph(esc(_first_officer(data)), sign_name)],
+        [Paragraph(esc(officer_signatures(data)), sign_name)],
         [bi_para("REPORTING OFFICER SIGNATURE", st_sign, 5.8)],
     ]
-    sig = Table(sig_data, colWidths=[80 * mm])
+    sig = Table(sig_data, colWidths=[content_w], splitByRow=0)
     sig.hAlign = "LEFT"
     sig.setStyle(
         TableStyle(
@@ -1071,9 +1105,9 @@ def _build_page_image(data: dict, logo_path: str = None):
         # 字段表
         col_label, col_value = 250, (CW - 500) // 2
         x0 = M
-        for left_label, left_key, right_label, right_key in _pair_rows(profile):
-            l_lines = _wrap_px(_value(data, left_key), f_value, col_value - 26)
-            r_lines = _wrap_px(_value(data, right_key), f_value, col_value - 26)
+        for left_label, left_key, left_value, right_label, right_value in _field_rows(data):
+            l_lines = _wrap_px(left_value, f_value, col_value - 26)
+            r_lines = _wrap_px(right_value, f_value, col_value - 26)
             body_lines = max(len(l_lines), len(r_lines))
             row_h = max(max(1, body_lines) * 30 + 40, 62)
             if draw is not None:
@@ -1189,12 +1223,15 @@ def _build_page_image(data: dict, logo_path: str = None):
                     draw.text((M + 20, y + head_h + 18 + i * 32), ln, font=f_body, fill=ink)
             y += head_h + body_h + 24
 
-        # 签署：仅涉案警员签字，名字取第一名涉案警员
-        y += 26
-        sig_w = (CW - 70) // 2
+        # 签署：按填写顺序列出所有有姓名的警员
+        sig_w = CW
+        sign_lines = _wrap_px(officer_signatures(data), f_body, sig_w)
+        if draw is not None:
+            for i, line in enumerate(sign_lines):
+                draw.text((M, y + i * 30), line, font=f_body, fill=ink)
+        y += 26 + (len(sign_lines) - 1) * 30
         if draw is not None:
             draw.line([M, y, M + sig_w, y], fill=muted, width=2)
-            draw.text((M, y - 26), _first_officer(data), font=f_body, fill=ink)
             draw.text((M, y + 8), zh_of("REPORTING OFFICER SIGNATURE"), font=f_small, fill=muted)
             draw.text((M, y + 28), "REPORTING OFFICER SIGNATURE", font=f_label_en, fill=muted)
         y += 78
@@ -1577,20 +1614,23 @@ def export_docx(path: str, data: dict, logo_path: str = None) -> str:
     style_run(spacer.add_run(""), 2)
 
     # 字段表
-    field_table = doc.add_table(rows=len(PAIR_ROWS), cols=4)
+    rows = _field_rows(data)
+    field_table = doc.add_table(rows=len(rows), cols=4)
     label_w, value_w = 2.7, (content_w - 5.4) / 2
     fix_layout(field_table, (label_w, value_w, label_w, value_w))
-    for row, (left_label, left_key, right_label, right_key) in enumerate(_pair_rows(profile)):
+    for row, (left_label, left_key, left_value, right_label, right_value) in enumerate(rows):
         cells = field_table.rows[row].cells
         for cell in cells:
             cell_borders(cell)
         shade(cells[0], label_fill)
         shade(cells[2], label_fill)
         write_bi_cell(cells[0], left_label, field=left_key)
-        write_cell(cells[1], _value(data, left_key), 9.5)
+        write_cell(cells[1], left_value, 9.5)
         write_bi_cell(cells[2], right_label)
-        write_cell(cells[3], _value(data, right_key), 9.5)
+        write_cell(cells[3], right_value, 9.5)
         keep_row_height(field_table.rows[row], 0.78)
+        if left_key == "officer_name":
+            field_table.rows[row]._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
 
     # 涉案嫌疑人
     gap = doc.add_paragraph()
@@ -1645,20 +1685,22 @@ def export_docx(path: str, data: dict, logo_path: str = None) -> str:
         write_bi_cell(head_cell, title, 7.5, 6, WHITE, header_text)
         write_cell(body_cell, _value(data, key), 9.5)
 
-    # 签署：仅涉案警员签字，名字取第一名涉案警员
+    # 签署：按填写顺序列出所有有姓名的警员
     gap = doc.add_paragraph()
     gap.paragraph_format.space_before = Pt(0)
     gap.paragraph_format.space_after = Pt(0)
     gap.add_run().font.size = Pt(2)
     sig = doc.add_table(rows=2, cols=1)
     no_borders(sig)
-    fix_layout(sig, (8.0,))
+    fix_layout(sig, (content_w,))
     sig.alignment = WD_TABLE_ALIGNMENT.LEFT
     cell = sig.rows[0].cells[0]
     cell.text = ""
     p = cell.paragraphs[0]
     p.paragraph_format.space_before = Pt(10)
-    style_run(p.add_run(_first_officer(data)), 10.5, False, INK, "Arial")
+    p.paragraph_format.keep_together = True
+    p.paragraph_format.keep_with_next = True
+    style_run(p.add_run(officer_signatures(data)), 10.5, False, INK, "Arial")
     p_pr = p._p.get_or_add_pPr()
     p_bdr = OxmlElement("w:pBdr")
     bottom = OxmlElement("w:bottom")

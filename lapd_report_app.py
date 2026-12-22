@@ -3763,18 +3763,10 @@ class ReportApp:
         officers = self.officers.data() if hasattr(self, "officers") else []
         data["officers"] = officers
 
-        officer_names, officer_serials = [], []
-        for officer in officers:
-            name, serial = officer["name"], officer["serial"]
-            if not name and not serial:
-                continue
-            name = name or rx.EMPTY
-            sex = rx.sex_short(officer["sex"])
-            officer_names.append(f"{name}（{sex}）" if sex else name)
-            officer_serials.append(serial or rx.EMPTY)
-        data["officer_name"] = "；".join(officer_names)
-        data["officer_serial"] = "；".join(officer_serials)
-        data["officer_signer"] = next((officer["name"] for officer in officers if officer["name"]), "")
+        rows = rx.officer_rows(officers)
+        data["officer_name"] = "；".join(name for name, _ in rows)
+        data["officer_serial"] = "；".join(serial for _, serial in rows)
+        data["officer_signer"] = rx.officer_signatures(data) if rows else ""
 
         parties = self.parties.data() if hasattr(self, "parties") else []
         data["parties"] = parties
