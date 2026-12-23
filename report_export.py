@@ -251,14 +251,22 @@ def _value(data: dict, key: str) -> str:
 
 
 def officer_signatures(data: dict) -> str:
-    """只签原始姓名，跳过仅填警号的记录，不使用旧表单缓存的首人签名。"""
+    """只签原始姓名，跳过仅填警号的记录，兼容旧表单缓存的首人签名。"""
     if data.get("officers"):
         names = [str(item.get("name") or "").strip() for item in data["officers"]]
     else:
         raw = str(data.get("officer_name") or "").strip()
-        names = re.split("[；;、/]", raw)
-        if len(names) == 1 and data.get("officer_signer"):
-            return str(data["officer_signer"]).strip() or EMPTY
+        # 旧表单把性别附在显示名后，仅有警号时也会附在占位符后。
+        markers = {EMPTY, f"{EMPTY}（男）", f"{EMPTY}（女）"}
+        names = [part.strip() for part in re.split("[；;、/]", raw)
+                 if part.strip() and part.strip() not in markers]
+        signer = str(data.get("officer_signer") or "").strip()
+        # 只有缓存的首位签名能确认性别后缀，其他姓名中的括号原样保留。
+        if signer and signer not in markers:
+            if not raw:
+                return signer
+            if names and names[0] in (f"{signer}（男）", f"{signer}（女）"):
+                names[0] = signer
     return ", ".join(name.strip() for name in names if name.strip() not in ("", EMPTY)) or EMPTY
 
 

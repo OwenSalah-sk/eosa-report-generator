@@ -10,6 +10,15 @@ import report_export as rx
 
 
 class OfficerExportTests(unittest.TestCase):
+    def test_legacy_signatures_skip_gendered_placeholders(self):
+        data = {"officer_name": "—（女）；Alex（男）", "officer_signer": "Alex"}
+        self.assertEqual(rx.officer_signatures(data), "Alex")
+        data["officer_name"] += "; —（男） ;Lee（Field）；Kim"
+        self.assertEqual(rx.officer_signatures(data), "Alex, Lee（Field）, Kim")
+        self.assertEqual(rx.officer_signatures({"officer_name": "—（男）；—（女）"}), rx.EMPTY)
+        self.assertEqual(rx.officer_signatures({"officer_name": "—（女）；Lee（男）"}), "Lee（男）")
+        self.assertEqual(rx.officer_signatures({"officer_signer": "Alex"}), "Alex")
+
     def test_partial_rows_and_legacy_columns(self):
         data = {"officers": [{"serial": "002", "sex": "female"}, {},
                              {"name": "A；B", "sex": "male"}, {"name": "C"}]}
