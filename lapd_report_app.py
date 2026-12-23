@@ -49,7 +49,7 @@ from report_export import resource_path
 
 APP_NAME = "EOSA 执法机构报告填写器"
 APP_NAME_EN = "EOSA REPORT GENERATOR"
-APP_VERSION = "v0.3.2"
+APP_VERSION = "v0.3.3"
 
 NAVY = profiles.POLICE_PALETTE.primary
 BG = "#F2F5F8"
