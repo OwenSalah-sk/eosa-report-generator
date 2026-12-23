@@ -695,33 +695,39 @@ def export_pdf(path: str, data: dict, logo_path: str = None) -> str:
     story.append(Spacer(1, 4 * mm))
 
     # 长文本区
+    # 正文允许在单元格内跨页，续页重复标题，避免标题单独留在页尾。
     for title, key in TEXT_BLOCKS:
         block = Table(
             [
                 [head_para(title)],
                 [Paragraph(esc(_value(data, key)), st_body)],
             ],
-            colWidths=[content_w],
+            colWidths=[content_w], repeatRows=1, splitInRow=1,
         )
         block.setStyle(
             TableStyle(
                 [
                     ("BACKGROUND", (0, 0), (0, 0), navy),
+                    ("VALIGN", (0, 1), (0, -1), "TOP"),
                     ("BOX", (0, 0), (-1, -1), 0.5, border),
                     ("LEFTPADDING", (0, 0), (-1, -1), 7),
                     ("RIGHTPADDING", (0, 0), (-1, -1), 7),
                     ("TOPPADDING", (0, 0), (0, 0), 4.5),
                     ("BOTTOMPADDING", (0, 0), (0, 0), 4.5),
                     ("TOPPADDING", (0, 1), (0, 1), 6),
-                    ("BOTTOMPADDING", (0, 1), (0, 1), 7),
+                    # 行距已留白，避免仅剩底部内边距时产生空白续页标题。
+                    ("BOTTOMPADDING", (0, 1), (0, 1), 0),
                 ]
             )
         )
-        story.append(KeepTogether(block))
-        story.append(Spacer(1, 4 * mm))
+        # 短处置意见尽量与签字同页，超长时仍可分段。
+        block.keepWithNext = key == "disposition"
+        block.spaceAfter = (1 if block.keepWithNext else 4) * mm
+        story.append(block)
 
     # 签署：仅涉案警员签字，名字取第一名涉案警员
     story.append(Spacer(1, 3 * mm))
+    story[-1].keepWithNext = True
     sign_name = ParagraphStyle("sgnm", fontName=fonts["regular"], fontSize=11,
                                leading=14, textColor=ink)
     sig_data = [
@@ -734,7 +740,7 @@ def export_pdf(path: str, data: dict, logo_path: str = None) -> str:
         TableStyle(
             [
                 ("LINEBELOW", (0, 0), (0, 0), 0.6, muted),
-                ("TOPPADDING", (0, 0), (-1, -1), 12),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
                 ("LEFTPADDING", (0, 0), (-1, -1), 0),
             ]
