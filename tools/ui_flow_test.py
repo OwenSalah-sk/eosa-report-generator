@@ -324,12 +324,16 @@ partial = ui.collect()
 check("officer fields retain gender and align with serial numbers",
       partial["officer_name"] == f"{rx.EMPTY}（女）；M. Alvarez（Field）（男）（男）"
       and partial["officer_serial"] == f"41267；{rx.EMPTY}")
-check("signature preserves the original name of the first named officer",
-      rx._first_officer(partial) == "M. Alvarez（Field）（男）"
-      and rx._first_officer({"officer_name": "Legacy（女）；Second"}) == "Legacy（女）")
+check("signature skips missing names and preserves legacy officers",
+      rx.officer_signatures(partial) == "M. Alvarez（Field）（男）"
+      and rx.officer_signatures({"officer_name": "Legacy（女）；Second"}) == "Legacy（女）, Second")
+ui.officers.rows[0].fill("Alex", "41267", "female")
+check("signature lists all names with ASCII commas and no added gender",
+      ui.collect()["officer_signer"] == "Alex, M. Alvarez（Field）（男）")
+ui.officers.rows[0].fill("", "41267", "female")
 ui.officers.rows[1].fill("（男）", "", "")
 check("signature also preserves a name entered without choosing a gender",
-      rx._first_officer(ui.collect()) == "（男）")
+      rx.officer_signatures(ui.collect()) == "（男）")
 
 set_layout_width(1220)
 ui._size_form(app.FORM_WIDTH)
